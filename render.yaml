@@ -1,0 +1,18 @@
+# Render Blueprint: one free web service, no database.
+services:
+  - type: web
+    name: fuel-route-planner
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt && python manage.py geocode_stations
+    startCommand: gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 2 --preload --timeout 60
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: DJANGO_DEBUG
+        value: "0"
+      - key: DJANGO_SECRET_KEY
+        generateValue: true
+      - key: DJANGO_ALLOWED_HOSTS
+        value: ".onrender.com,localhost,127.0.0.1"

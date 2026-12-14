@@ -1,0 +1,155 @@
+# Fuel route planner (Django)
+
+An API that takes a start and finish in the USA and returns the driving route,
+the cheapest set of fuel stops along it, and the total fuel cost.
+
+Vehicle assumptions from the brief: 500-mile range, 10 miles per gallon. Fuel
+prices come from the provided `fuel-prices-for-be-assessment.csv`.
+
+## Quick start
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+python manage.py geocode_stations   # one-off: adds coordinates to the price file (offline)
+python manage.py runserver
+```
+
+Then open `http://127.0.0.1:8000/` for a map, or call the API:
+
+```bash
+curl "http://127.0.0.1:8000/api/route?start=Chicago,%20IL&finish=Denver,%20CO"
+```
+
+Run the tests (fully offline, routing is mocked):
+
+```bash
+python manage.py test fuelroute
+```
+
+Django 6.1.4, Python 3.12+. No database: the station list is loaded into
+memory once per process.
+
+## API
+
+### `GET /api/route` (or `POST` with a JSON body)
+
+| Parameter | Required | Default | Meaning |
+|---|---|---|---|
+| `start` | yes | | `City, ST`, `City, State`, a 5-digit ZIP, or `lat,lng` |
+| `finish` | yes | | same |
+| `stop_cost` | no | `10` | dollars charged per stop when choosing stops (see below); `0` = cheapest fuel only |
+| `reserve_miles` | no | `50` | fuel kept in the tank at departure and on arrival |
+| `corridor_miles` | no | `10` | how far from the route a station may be |
+
+Response (trimmed; numbers are illustrative):
+
+```json
+{
+  "start":  {"query": "Chicago, IL", "label": "Chicago, IL", "lat": 41.84, "lng": -87.68, "resolved_by": "city"},
+  "finish": {"query": "Denver, CO", "label": "Denver, CO", "lat": 39.74, "lng": -104.96, "resolved_by": "city"},
+  "route":  {"distance_miles": 1003.2, "duration_hours": 14.6, "provider": "osrm",
+             "geometry": {"type": "LineString", "coordinates": [[-87.68, 41.84], "..."]}},
+  "fuel_stops": [
+    {"stop": 1, "opis_id": 1234, "name": "…", "address": "I-80, EXIT 284", "city": "West Liberty", "state": "IA",
+     "price_per_gallon": 2.987, "lat": 41.57, "lng": -91.26, "mile_marker": 199.5, "miles_off_route": 2.1,
+     "fuel_on_arrival_gallons": 3.4, "gallons": 34.95, "cost": 104.41}
+  ],
+  "summary": {"total_distance_miles": 1003.2, "total_gallons": 100.32, "total_fuel_cost": 289.1,
+              "number_of_stops": 3, "average_price_per_gallon": 2.904, "mpg": 10, "max_range_miles": 500,
+              "reserve_miles": 50, "stop_cost_usd": 10, "stations_considered": 181},
+  "map": {"type": "FeatureCollection", "features": ["route line, start, finish and each stop"]},
+  "map_url": "http://127.0.0.1:8000/api/route/map?start=Chicago%2C+IL&finish=Denver%2C+CO",
+  "meta": {"external_api_calls": 1, "external_apis": ["osrm"], "route_from_cache": false, "elapsed_ms": 95.0}
+}
+```
+
+`map` is GeoJSON, so it drops straight into Leaflet, Mapbox or geojson.io.
+`map_url` opens the same result drawn on an OpenStreetMap map.
+
+Errors use one shape, `{"error": {"code", "message"}}`:
+`400 bad_request`, `422 location_not_found`, `422 no_feasible_fuel_plan`
+(a gap between stations longer than the range), `502 routing_unavailable`.
+
+Other endpoints: `GET /api/route/map` (HTML map), `GET /api/health`.
+
+## How it works
+
+1. **Places to coordinates, locally.** City/state, ZIP and `lat,lng` are
+   resolved from bundled US ZIP code data (the `zipcodes` package), so this
+   step makes no network call. Only free-text input that is none of these
+   falls back to Nominatim; set `FR_NOMINATIM_FALLBACK=0` to turn that off.
+2. **One routing call.** The route comes from the free OSRM API
+   (`router.project-osrm.org`, no key) in a single request with the full
+   geometry. Routes are cached, so asking again makes zero external calls.
+3. **Stations near the route.** At start-up the price file (stations with
+   coordinates added by `geocode_stations`) is loaded into a grid index
+   (0.25° cells). The route is resampled every mile, and each nearby station
+   is matched to its closest point on the route, which gives its mile marker
+   and its distance off the route. Only stations within `corridor_miles` count.
+4. **Cheapest stops.** This is the "gas station problem" on a line:
+   * The truck leaves with `reserve_miles` of fuel and must arrive with the
+     same, so the fuel bought equals the fuel burned on the trip.
+   * `plan_fuel_stops` is the classic greedy rule: if a cheaper station is
+     within a tank's reach, buy just enough to get there; otherwise fill up and
+     go to the cheapest station in reach. It is optimal for fuel cost and is
+     checked against an exhaustive search over hundreds of random routes in
+     the tests.
+   * Cheapest fuel alone can mean stopping for half a gallon to save a cent.
+     `plan_fuel_stops_with_stop_cost` adds a fixed cost per stop and solves
+     that exactly with dynamic programming over fuel levels (half-mile steps,
+     with a suffix minimum so each station is linear in the number of
+     levels). On the Chicago to Denver test route it cuts 7 stops to 3 for about $1 more
+     fuel. The stop cost only shapes the plan; the reported total is fuel only.
+5. **Response** with the route, stops, totals and a GeoJSON map.
+
+Typical time per request after start-up is well under 100 ms of our own work
+plus the one routing call. Loading the index takes about a second, once.
+
+## Assumptions and limits
+
+* The price file has addresses but no coordinates. Stations are placed at
+  their city's centre from ZIP code data (all 7,531 US rows matched), and the
+  10-mile corridor absorbs that imprecision. Canadian rows are skipped because
+  routes are US-only. Some truck stops appear more than once; the cheapest
+  price is kept.
+* The first and last 50 miles are covered by the reserve. If no station is
+  within the reserve distance of the start, the API says so instead of
+  guessing.
+* The OSRM demo server is shared and rate-limited. For production, point
+  `FR_OSRM_BASE_URL` at a self-hosted OSRM or another provider; only
+  `services/routing.py` changes.
+
+## Deploy (Render, free plan)
+
+`render.yaml` is a Render Blueprint: in Render choose **New > Blueprint**,
+pick this repository, and it builds one free web service (no database). The
+URL then serves the map at `/` and the API at `/api/route`. A `Procfile` is
+included for Heroku-style hosts. Free instances sleep when idle, so the first
+request after a while takes longer.
+
+## Configuration
+
+Environment variables (defaults in `config/settings.py`): `FR_MAX_RANGE_MILES`,
+`FR_MPG`, `FR_RESERVE_MILES`, `FR_STOP_COST_USD`, `FR_CORRIDOR_MILES`,
+`FR_OSRM_BASE_URL`, `FR_NOMINATIM_FALLBACK`, `FR_HTTP_TIMEOUT`,
+`DJANGO_SECRET_KEY`, `DJANGO_DEBUG`, `DJANGO_ALLOWED_HOSTS`.
+
+## Layout
+
+```
+config/                     Django project (settings, urls)
+fuelroute/
+  views.py, urls.py         API and map views
+  services/geocoding.py     place -> coordinates (local first)
+  services/routing.py       OSRM client (one call per route)
+  services/stations.py      station catalogue + grid index
+  services/optimizer.py     greedy and stop-cost DP planners
+  services/planner.py       ties it together, builds the response
+  management/commands/geocode_stations.py
+  data/                     price file and its geocoded copy
+  templates/fuelroute/map.html
+  tests/                    optimizer, geo/index and API tests
+docs/postman_collection.json
+render.yaml, Procfile          deploy config
+```

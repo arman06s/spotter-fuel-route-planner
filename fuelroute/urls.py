@@ -1,0 +1,12 @@
+from django.urls import path
+
+from . import views
+
+app_name = "fuelroute"
+
+urlpatterns = [
+    path("", views.index, name="index"),
+    path("api/health", views.health, name="health"),
+    path("api/route", views.route, name="route"),
+    path("api/route/map", views.route_map, name="route-map"),
+]

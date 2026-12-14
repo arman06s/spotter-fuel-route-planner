@@ -1,0 +1,111 @@
+import json
+import logging
+from urllib.parse import urlencode
+
+from django.http import HttpRequest, JsonResponse
+from django.shortcuts import render
+from django.urls import reverse
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_GET, require_http_methods
+
+from .services.geocoding import GeocodingError
+from .services.optimizer import InfeasibleRoute
+from .services.planner import PlanOptions, plan_trip
+from .services.routing import RoutingError
+from .services.stations import get_station_index
+
+logger = logging.getLogger(__name__)
+
+
+class BadRequest(ValueError):
+    pass
+
+
+def _params(request: HttpRequest) -> dict:
+    if request.method == "POST":
+        if request.content_type == "application/json":
+            try:
+                data = json.loads(request.body or b"{}")
+            except json.JSONDecodeError as exc:
+                raise BadRequest("Body is not valid JSON.") from exc
+            if not isinstance(data, dict):
+                raise BadRequest("JSON body must be an object.")
+            return data
+        return request.POST.dict()
+    return request.GET.dict()
+
+
+def _float(data: dict, key: str, default: float, lo: float, hi: float) -> float:
+    if data.get(key) in (None, ""):
+        return default
+    try:
+        value = float(data[key])
+    except (TypeError, ValueError) as exc:
+        raise BadRequest(f"'{key}' must be a number.") from exc
+    if not lo <= value <= hi:
+        raise BadRequest(f"'{key}' must be between {lo:g} and {hi:g}.")
+    return value
+
+
+def _parse(request: HttpRequest) -> tuple[str, str, PlanOptions]:
+    data = _params(request)
+    start = str(data.get("start") or "").strip()
+    finish = str(data.get("finish") or "").strip()
+    if not start or not finish:
+        raise BadRequest("Both 'start' and 'finish' are required, e.g. start=Chicago, IL&finish=Denver, CO")
+    d = PlanOptions.defaults()
+    corridor = _float(data, "corridor_miles", d.corridor_miles, 0.5, 50)
+    reserve = _float(data, "reserve_miles", d.reserve_miles, 0, d.max_range_miles / 2)
+    stop_cost = _float(data, "stop_cost", d.stop_cost, 0, 500)
+    return start, finish, PlanOptions(corridor, reserve, d.max_range_miles, d.mpg, stop_cost)
+
+
+def _error(status: int, code: str, message: str, **extra) -> JsonResponse:
+    return JsonResponse({"error": {"code": code, "message": message, **extra}}, status=status)
+
+
+def _plan(request: HttpRequest) -> tuple[dict | None, JsonResponse | None]:
+    try:
+        start, finish, opts = _parse(request)
+        return plan_trip(start, finish, opts), None
+    except BadRequest as exc:
+        return None, _error(400, "bad_request", str(exc))
+    except GeocodingError as exc:
+        return None, _error(422, "location_not_found", str(exc))
+    except InfeasibleRoute as exc:
+        return None, _error(422, "no_feasible_fuel_plan", str(exc), at_mile=round(exc.at_mile, 1))
+    except RoutingError as exc:
+        logger.warning("Routing failed: %s", exc)
+        return None, _error(502, "routing_unavailable", str(exc))
+
+
+@csrf_exempt
+@require_http_methods(["GET", "POST"])
+def route(request: HttpRequest) -> JsonResponse:
+    result, err = _plan(request)
+    if err:
+        return err
+    result["map_url"] = request.build_absolute_uri(
+        reverse("fuelroute:route-map") + "?" + urlencode({"start": result["start"]["query"], "finish": result["finish"]["query"]})
+    )
+    return JsonResponse(result)
+
+
+@require_GET
+def route_map(request: HttpRequest):
+    form = {"start": request.GET.get("start", ""), "finish": request.GET.get("finish", "")}
+    result, err = _plan(request)
+    if err:
+        message = json.loads(err.content)["error"]["message"]
+        return render(request, "fuelroute/map.html", {**form, "error": message}, status=err.status_code)
+    return render(request, "fuelroute/map.html", {**form, "result": result})
+
+
+@require_GET
+def health(request: HttpRequest) -> JsonResponse:
+    return JsonResponse({"status": "ok", "stations_loaded": len(get_station_index())})
+
+
+@require_GET
+def index(request: HttpRequest):
+    return render(request, "fuelroute/map.html", {"start": "", "finish": ""})
