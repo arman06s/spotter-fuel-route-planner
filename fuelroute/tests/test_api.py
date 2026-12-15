@@ -181,6 +181,23 @@ class PlannerUiAndOptionsTests(SimpleTestCase):
         self.assertEqual(len(chosen), s["number_of_stops"])
         self.assertNotIn("corridor_stations", self.client.get("/api/route", {"start": "Chicago, IL", "finish": "Denver, CO"}).json())
 
+    def test_rest_stops_follow_the_driving_limits(self):
+        body = self.client.get("/api/route", {"start": "Chicago, IL", "finish": "Denver, CO"}).json()
+        rests, stops = body["rest_stops"], body["fuel_stops"]
+        hos = body["hours_of_service"]
+        self.assertEqual(len(rests), hos["thirty_minute_breaks"] + hos["ten_hour_resets"])
+        self.assertTrue(any(r["type"] == "ten_hour_reset" for r in rests))  # about 16 hours of driving
+        for r in rests:
+            self.assertLessEqual(r["driving_hours_before"], 11)
+            if r["combined_with_fuel_stop"]:
+                stop = stops[r["combined_with_fuel_stop"] - 1]
+                self.assertEqual(stop["mile_marker"], r["mile_marker"])
+        etas = [s["arrival_after_hours"] for s in stops]
+        self.assertEqual(etas, sorted(etas))
+        self.assertGreater(hos["estimated_trip_hours"], hos["driving_hours"] + 10)
+        kinds = {f["properties"]["kind"] for f in body["map"]["features"]}
+        self.assertIn("rest_stop", kinds)
+
     def test_hours_of_service_estimate(self):
         from fuelroute.services.planner import hours_of_service
         self.assertEqual(hours_of_service(7)["ten_hour_resets"], 0)

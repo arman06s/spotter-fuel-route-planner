@@ -35,6 +35,8 @@ class Candidate(Generic[T]):
     mile: float
     price: float  # per gallon
     ref: T
+    # Overrides the plan-wide stop cost here, e.g. 0 where the driver stops anyway.
+    stop_cost: float | None = None
 
 
 @dataclass
@@ -171,6 +173,7 @@ def plan_fuel_stops_with_stop_cost(
     INF = float("inf")
     n = len(stations)
     unit_price = [c.price * q / mpg for c in stations]  # dollars per fuel unit
+    stop_costs = [stop_cost if c.stop_cost is None else c.stop_cost for c in stations]
 
     # value[i][f]: min cost from station i arriving with f units; choice[i][f]: units held on leaving.
     value: list[list[float]] = [None] * n  # type: ignore[list-item]
@@ -201,7 +204,7 @@ def plan_fuel_stops_with_stop_cost(
         for f in range(cap + 1):
             best, arg = after(f), f
             if f < cap and tail[f + 1] < INF:
-                buy = stop_cost + tail[f + 1] - p * f
+                buy = stop_costs[i] + tail[f + 1] - p * f
                 if buy < best - 1e-12:
                     best, arg = buy, tail_arg[f + 1]
             row[f], pick[f] = best, arg

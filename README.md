@@ -49,9 +49,9 @@ memory once per process.
 US city of that name) and `City ST` without a comma, all resolved locally.
 
 The response also carries `summary.savings_vs_corridor_average`,
-`summary.estimated_co2_kg` (EPA 10.18 kg CO2 per gallon of diesel) and an
-`hours_of_service` estimate (FMCSA 11-hour driving limit, 30-minute break after
-8 hours, 10 hours off between shifts; single driver, no sleeper split).
+`summary.estimated_co2_kg` (EPA 10.18 kg CO2 per gallon of diesel),
+`rest_stops` (see step 5 below), `arrival_after_hours` on every stop, and an
+`hours_of_service` summary with the door-to-door trip time.
 
 ### `GET /api/places?q=chi`
 
@@ -62,7 +62,8 @@ prefixes ranked by size, ZIP prefixes, or a `lat,lng` pair.
 
 The planner UI: search with suggestions, popular freight lanes, pick points on
 the map, truck settings, animated route, corridor price layer, fuel-in-tank
-chart, stop timeline, trip replay, share link and JSON download. A link with
+chart, stop timeline with fuel and rest stops, a departure time that turns
+every stop into a clock time, trip replay, share link and JSON download. A link with
 `start` and `finish` renders the plan on the server, so it can be shared.
 
 Response (trimmed; numbers are illustrative):
@@ -124,7 +125,19 @@ Other endpoints: `GET /api/route/map` (HTML map), `GET /api/health`.
      with a suffix minimum so each station is linear in the number of
      levels). On the Chicago to Denver test route it cuts 7 stops to 3 for about $1 more
      fuel. The stop cost only shapes the plan; the reported total is fuel only.
-5. **Response** with the route, stops, totals and a GeoJSON map.
+5. **Rest stops.** A driver can't run a long route in one go, so the plan
+   places hours-of-service stops for one driver (FMCSA, simplified): a
+   30-minute break by 8 hours of driving and a 10-hour reset by 11 hours.
+   Each goes at the last truck stop in reach (within 3 miles of the route).
+   Since 2020 an on-duty stop counts as the break, so a fuel stop close to the
+   deadline (2 hours for a break, 1 hour for a reset) doubles as the rest.
+   The fuel plan then runs again with no stop cost at the rest stops, because
+   the truck is parked there anyway, and fuel moves there when that is
+   cheaper. `rest_stops[]` gives the type, mile, hours driven, arrival time
+   from departure and `combined_with_fuel_stop`. Speed is the router's
+   average; the 14-hour window, the 70-hour week and sleeper splits are not
+   modelled.
+6. **Response** with the route, stops, totals and a GeoJSON map.
 
 Typical time per request after start-up is well under 100 ms of our own work
 plus the one routing call. Loading the index takes about a second, once.
@@ -168,11 +181,12 @@ fuelroute/
   services/routing.py       OSRM client (one call per route)
   services/stations.py      station catalogue + grid index
   services/optimizer.py     greedy and stop-cost DP planners
+  services/hos.py           rest-stop placement and trip timeline
   services/planner.py       ties it together, builds the response
   management/commands/geocode_stations.py
   data/                     price file and its geocoded copy
   templates/fuelroute/map.html
-  tests/                    optimizer, geo/index and API tests
+  tests/                    optimizer, rest-stop, geo/index and API tests
 docs/postman_collection.json
 render.yaml, Procfile          deploy config
 ```

@@ -10,6 +10,7 @@ from django.core.cache import cache
 
 from .geo import LatLng, resample
 from .geocoding import Place, geocode
+from . import hos
 from .optimizer import Candidate, InfeasibleRoute, plan_fuel_stops_with_stop_cost
 from .routing import Route, get_routing_client
 from .stations import StationOnRoute, get_station_index
@@ -24,6 +25,7 @@ HOS_DRIVING_LIMIT_H = 11.0
 HOS_BREAK_AFTER_H = 8.0
 HOS_BREAK_H = 0.5
 HOS_RESET_H = 10.0
+REST_STOP_MAX_OFFSET_MILES = 3.0
 
 
 @dataclass(frozen=True)
@@ -101,15 +103,40 @@ def plan_trip(
     sample_miles = [m * scale for m in sample_miles]
 
     nearby = get_station_index().near_route(samples, sample_miles, opts.corridor_miles)
-    candidates = [Candidate(mile=s.mile, price=s.station.price, ref=s) for s in nearby]
-    plan = plan_fuel_stops_with_stop_cost(
-        candidates,
-        route_miles=route.distance_miles,
-        max_range_miles=opts.max_range_miles,
-        mpg=opts.mpg,
-        reserve_miles=opts.reserve_miles,
-        stop_cost=opts.stop_cost,
+    truck_stops = [hos.Spot(s.mile, s) for s in nearby if s.offset_miles <= REST_STOP_MAX_OFFSET_MILES]
+
+    def fuel_plan(free_at: frozenset = frozenset()):
+        return plan_fuel_stops_with_stop_cost(
+            [Candidate(mile=s.mile, price=s.station.price, ref=s,
+                       stop_cost=0.0 if s.station.opis_id in free_at else None) for s in nearby],
+            route_miles=route.distance_miles,
+            max_range_miles=opts.max_range_miles,
+            mpg=opts.mpg,
+            reserve_miles=opts.reserve_miles,
+            stop_cost=opts.stop_cost,
+        )
+
+    def rests_for(p):
+        return hos.plan_rest_stops(
+            route.distance_miles, route.duration_hours,
+            [hos.Spot(x.mile, x.ref) for x in p.purchases], truck_stops,
+        )
+
+    # Pass 1 plans fuel alone. The driver must stop for breaks and resets anyway,
+    # so pass 2 makes fuelling free at those stops and lets the optimizer move fuel
+    # there when that beats a separate stop; the rest stops are then placed again.
+    plan = fuel_plan()
+    rests = rests_for(plan)
+    rest_station_ids = frozenset(r.ref.station.opis_id for r in rests if r.ref and not r.at_fuel_stop)
+    if rest_station_ids:
+        plan = fuel_plan(rest_station_ids)
+        rests = rests_for(plan)
+
+    fuel_eta, rest_eta, trip_hours = hos.timeline(
+        route.duration_hours, route.distance_miles, [p.mile for p in plan.purchases], rests
     )
+    mph = route.distance_miles / route.duration_hours if route.duration_hours > 0 else None
+    stop_no_at_mile = {round(p.mile, 6): n for n, p in enumerate(plan.purchases, start=1)}
 
     stops = []
     for n, p in enumerate(plan.purchases, start=1):
@@ -122,6 +149,20 @@ def plan_trip(
             "fuel_on_arrival_gallons": round(p.fuel_on_arrival_gallons, 2),
             "gallons": round(p.gallons, 2),
             "cost": round(p.cost, 2),
+            "arrival_after_hours": round(fuel_eta[n - 1], 2),
+        })
+
+    rest_stops = []
+    for r, eta in zip(rests, rest_eta):
+        sor = r.ref
+        rest_stops.append({
+            "type": "ten_hour_reset" if r.kind == "reset" else "thirty_minute_break",
+            "duration_hours": hos.RESET_H if r.kind == "reset" else hos.BREAK_H,
+            "mile_marker": round(r.mile, 1),
+            "driving_hours_before": round(r.mile / mph, 2) if mph else None,
+            "arrival_after_hours": round(eta, 2),
+            "combined_with_fuel_stop": stop_no_at_mile.get(round(r.mile, 6)) if r.at_fuel_stop else None,
+            "station": {**sor.station.as_dict(), "miles_off_route": round(sor.offset_miles, 1)} if sor else None,
         })
 
     total_gallons = plan.total_gallons
@@ -140,6 +181,11 @@ def plan_trip(
         {"type": "Feature", "geometry": {"type": "Point", "coordinates": [s["lng"], s["lat"]]},
          "properties": {"kind": "fuel_stop", **{k: v for k, v in s.items() if k not in ("lat", "lng")}}}
         for s in stops
+    ] + [
+        {"type": "Feature", "geometry": {"type": "Point", "coordinates": [r["station"]["lng"], r["station"]["lat"]]},
+         "properties": {"kind": "rest_stop", "type": r["type"], "mile_marker": r["mile_marker"],
+                        "combined_with_fuel_stop": r["combined_with_fuel_stop"], "name": r["station"]["name"]}}
+        for r in rest_stops if r["station"]
     ]
 
     corridor_avg = sum(s.station.price for s in nearby) / len(nearby) if nearby else None
@@ -170,7 +216,17 @@ def plan_trip(
             "savings_vs_corridor_average": savings,
             "estimated_co2_kg": round(total_gallons * CO2_KG_PER_GALLON_DIESEL, 1),
         },
-        "hours_of_service": hours_of_service(route.duration_hours),
+        "rest_stops": rest_stops,
+        "hours_of_service": {
+            **hours_of_service(route.duration_hours),
+            "duty_periods": 1 + sum(r.kind == "reset" for r in rests),
+            "ten_hour_resets": sum(r.kind == "reset" for r in rests),
+            "thirty_minute_breaks": sum(r.kind == "break" for r in rests),
+            "breaks_combined_with_fuel": sum(r.at_fuel_stop for r in rests),
+            "estimated_trip_hours": round(trip_hours, 2),
+            "rule": "FMCSA: 11 h driving per duty period, 30-min break by 8 h of driving, 10 h off between "
+                    "periods; fuel stops add 15 min. Not modelled: 14-h window, 70-h week, sleeper split.",
+        },
         "map": {"type": "FeatureCollection", "features": features},
         "meta": {
             "external_api_calls": len(external_calls),

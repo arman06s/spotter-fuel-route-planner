@@ -28,7 +28,23 @@
   }).addTo(map);
   const layers = { corridor: L.layerGroup(), route: L.layerGroup().addTo(map), markers: L.layerGroup().addTo(map), temp: L.layerGroup().addTo(map) };
   let stopMarkers = [];
+  let restMarkers = [];
   let current = null;
+
+  /* ---------- Departure time and clock ETAs ---------- */
+  const REST_ICON = {
+    break: '<svg viewBox="0 0 24 24"><path d="M4 9h13v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><path d="M17 11h1.5a2.5 2.5 0 0 1 0 5H17M8 3v3M12 3v3"/></svg>',
+    reset: '<svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>',
+  };
+  const restKind = (r) => (r.type === "ten_hour_reset" ? "reset" : "break");
+  const restLabel = (r) => (restKind(r) === "reset" ? "10-hour reset" : "30-minute break");
+  const clock = new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
+  function nextHour() { const d = new Date(); d.setMinutes(60, 0, 0); return d; }
+  let departAt = nextHour();
+  const at = (h) => clock.format(new Date(departAt.getTime() + h * 3.6e6));
+  const eta = (h) => `<span data-eta="${h}">${at(h)}</span>`;
+  function paintTimes() { $$("[data-eta]").forEach((el) => { el.textContent = at(+el.dataset.eta); }); }
+  function localInputValue(d) { const z = new Date(d.getTime() - d.getTimezoneOffset() * 6e4); return z.toISOString().slice(0, 16); }
 
   function theme() { return document.documentElement.dataset.theme || "dark"; }
   $("#theme-toggle").addEventListener("click", () => {
@@ -298,14 +314,38 @@
 
   function hosText(h) {
     if (!h) return ["–", ""];
-    if (h.ten_hour_resets === 0) return [h.thirty_minute_breaks ? "1 break" : "Same shift", "Fits one 11-hour driving window"];
-    return [`${h.ten_hour_resets} reset${h.ten_hour_resets > 1 ? "s" : ""}`, `About ${n1.format(h.estimated_trip_hours)} h door to door`];
+    const parts = [];
+    if (h.ten_hour_resets) parts.push(`${h.ten_hour_resets} reset${h.ten_hour_resets > 1 ? "s" : ""}`);
+    if (h.thirty_minute_breaks) parts.push(`${h.thirty_minute_breaks} break${h.thirty_minute_breaks > 1 ? "s" : ""}`);
+    if (!parts.length) return ["No rest due", "Fits inside one 8-hour stretch"];
+    return [parts.join(", "), `${n1.format(h.estimated_trip_hours)} h door to door`];
+  }
+
+  function restItem(r, j) {
+    const k = restKind(r), st = r.station;
+    return `
+          <li class="tl rest ${k}" data-r="${j}"><span class="pin">${REST_ICON[k]}</span>
+            <div class="body">
+              <div class="name">${restLabel(r)}</div>
+              <div class="where">${st ? `${esc(st.name)} · ${esc(st.city)}, ${esc(st.state)}` : "No truck stop in reach, pull off at a safe spot"} · mile ${n0.format(r.mile_marker)}</div>
+              <div class="row">
+                <span class="pill">${n1.format(r.driving_hours_before)} h driven</span>
+                <span class="pill eta">${eta(r.arrival_after_hours)} → ${eta(r.arrival_after_hours + r.duration_hours)}</span>
+              </div>
+            </div></li>`;
   }
 
   function renderPanel(d) {
     const s = d.summary, stops = d.fuel_stops;
     const [hosV, hosH] = hosText(d.hours_of_service);
     const prices = stops.map((x) => x.price_per_gallon);
+    const rests = d.rest_stops || [];
+    const restAt = {}; rests.forEach((r) => { if (r.combined_with_fuel_stop) restAt[r.combined_with_fuel_stop] = r; });
+    const events = [
+      ...stops.map((x, i) => ({ mile: x.mile_marker, o: 0, fuel: x, i })),
+      ...rests.map((r, j) => ({ mile: r.mile_marker, o: 1, rest: r, j })).filter((e) => !e.rest.combined_with_fuel_stop),
+    ].sort((a, b) => a.mile - b.mile || a.o - b.o);
+    const hosH_total = d.hours_of_service?.estimated_trip_hours ?? d.route.duration_hours;
     const html = `
       <div class="card hero reveal">
         <div class="lane"><b>${esc(d.start.label)}</b> → <b>${esc(d.finish.label)}</b></div>
@@ -321,26 +361,29 @@
         <div class="stat"><div class="l">Hours of service</div><div class="v">${hosV}</div><div class="h">${hosH}</div></div>
       </div>
       <div class="card chart-card reveal" style="animation-delay:.12s">
-        <div class="head"><h3>Fuel in the tank</h3><span class="legend-inline" id="tank-read"><span><i style="background:var(--accent)"></i>Level</span><span><i style="background:var(--bad)"></i>Reserve</span></span></div>
+        <div class="head"><h3>Fuel in the tank</h3><span class="legend-inline" id="tank-read"><span><i style="background:var(--accent)"></i>Level</span><span><i style="background:var(--bad)"></i>Reserve</span>${(d.rest_stops || []).length ? '<span><i style="background:var(--rest)"></i>Rest</span>' : ""}</span></div>
         ${tankChart(d)}
       </div>
       <div class="card stops-card reveal" style="animation-delay:.18s">
-        <h3>Stops</h3>
+        <div class="head"><h3>Stops</h3><span class="legend-inline"><span><i style="background:var(--accent)"></i>Fuel</span><span><i style="background:var(--rest)"></i>Rest</span></span></div>
         <ol class="timeline">
-          <li class="tl endpoint"><span class="pin">A</span><div class="body"><div class="name">${esc(d.start.label)}</div><div class="where">Leave with ${n0.format(s.reserve_miles)} mi in reserve</div></div></li>
-          ${stops.map((x, i) => `
+          <li class="tl endpoint"><span class="pin">A</span><div class="body"><div class="name">${esc(d.start.label)}</div>
+            <label class="where depart">Leave <input type="datetime-local" id="depart" value="${localInputValue(departAt)}" aria-label="Departure time"></label>
+            <div class="where">With ${n0.format(s.reserve_miles)} mi of fuel in reserve</div></div></li>
+          ${events.map((e) => e.rest ? restItem(e.rest, e.j) : ((x, i) => `
           <li class="tl stop" data-i="${i}"><span class="pin">${x.stop}</span>
             <div class="body">
               <div class="name">${esc(x.name)}</div>
-              <div class="where">${esc(x.city)}, ${esc(x.state)} · mile ${n0.format(x.mile_marker)}${x.miles_off_route > 0.5 ? ` · ${n1.format(x.miles_off_route)} mi off route` : ""}</div>
+              <div class="where">${esc(x.city)}, ${esc(x.state)} · mile ${n0.format(x.mile_marker)}${x.miles_off_route > 0.5 ? ` · ${n1.format(x.miles_off_route)} mi off route` : ""} · ${eta(x.arrival_after_hours)}</div>
+              ${restAt[x.stop] ? `<div class="also ${restKind(restAt[x.stop])}">${REST_ICON[restKind(restAt[x.stop])]}Take the ${restLabel(restAt[x.stop]).toLowerCase()} here while you fuel</div>` : ""}
               <div class="row">
                 <span class="pill price" style="background:${priceColor(x.price_per_gallon, prices)}">$${x.price_per_gallon.toFixed(3)}</span>
                 <span class="pill">${n1.format(x.gallons)} gal</span>
                 <span class="pill">${money.format(x.cost)}</span>
                 <a class="dir" href="https://www.google.com/maps/dir/?api=1&destination=${x.lat},${x.lng}" target="_blank" rel="noopener">Directions ↗</a>
               </div>
-            </div></li>`).join("")}
-          <li class="tl endpoint finish"><span class="pin">B</span><div class="body"><div class="name">${esc(d.finish.label)}</div><div class="where">${n0.format(s.total_distance_miles)} mi · arrive with the reserve intact</div></div></li>
+            </div></li>`)(e.fuel, e.i)).join("")}
+          <li class="tl endpoint finish"><span class="pin">B</span><div class="body"><div class="name">${esc(d.finish.label)}</div><div class="where">Arrive ${eta(hosH_total)} · ${n0.format(s.total_distance_miles)} mi, reserve intact</div></div></li>
         </ol>
       </div>
       <div class="actions reveal" style="animation-delay:.24s">
@@ -375,7 +418,25 @@
         if (isMobile()) $("#panel").scrollTo({ top: 0, behavior: "smooth" });
       });
     });
+    $$(".tl.rest").forEach((li) => {
+      const j = +li.dataset.r;
+      li.addEventListener("mouseenter", () => restHot(j, true));
+      li.addEventListener("mouseleave", () => restHot(j, false));
+      li.querySelector(".body").addEventListener("click", () => {
+        const m = restMarkers[j]; if (!m) return;
+        map.flyTo(m.getLatLng(), 11, { duration: 0.9 }); setTimeout(() => m.openPopup(), 900);
+        if (isMobile()) $("#panel").scrollTo({ top: 0, behavior: "smooth" });
+      });
+    });
+    $("#depart").addEventListener("change", (e) => {
+      const v = e.target.value ? new Date(e.target.value) : null;
+      if (v && !isNaN(v)) { departAt = v; paintTimes(); }
+    });
     wireChart(d);
+  }
+  function restHot(j, on) {
+    $(`.tl.rest[data-r="${j}"]`)?.classList.toggle("hot", on);
+    restMarkers[j]?.getElement()?.classList.toggle("hot", on);
   }
   const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "");
 
@@ -423,11 +484,12 @@
     const ticks = [0, 0.5, 1].map((k) => `<text x="${PAD.l - 6}" y="${Y(cap * k) + 3}" text-anchor="end">${n0.format(cap * k)}</text>`).join("");
     const mt = [0, 0.25, 0.5, 0.75, 1].map((k) => `<text x="${X(dist * k)}" y="${CH - 4}" text-anchor="${k === 0 ? "start" : k === 1 ? "end" : "middle"}">${n0.format(dist * k)}</text>`).join("");
     const marks = d.fuel_stops.map((x) => `<circle class="fill-mark" cx="${X(x.mile_marker)}" cy="${Y(x.fuel_on_arrival_gallons + x.gallons)}" r="4"/>`).join("");
+    const rests = (d.rest_stops || []).map((r) => `<line class="rest-line ${restKind(r)}" x1="${X(r.mile_marker)}" x2="${X(r.mile_marker)}" y1="${PAD.t}" y2="${Y(0)}"><title>${restLabel(r)}, mile ${n0.format(r.mile_marker)}</title></line>`).join("");
     return `<svg class="tank" id="tank" viewBox="0 0 ${CW} ${CH}" preserveAspectRatio="none" role="img" aria-label="Fuel level along the trip">
       <defs><linearGradient id="tank-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f59e0b" stop-opacity=".35"/><stop offset="1" stop-color="#f59e0b" stop-opacity="0"/></linearGradient></defs>
       <line class="axis" x1="${PAD.l}" x2="${CW - PAD.r}" y1="${Y(0)}" y2="${Y(0)}"/>
       <line class="reserve" x1="${PAD.l}" x2="${CW - PAD.r}" y1="${Y(reserve)}" y2="${Y(reserve)}"/>
-      ${ticks}${mt}
+      ${ticks}${mt}${rests}
       <path class="area" d="${area}"/>
       <path class="lvl" d="${line}"/>
       ${marks}
@@ -456,7 +518,7 @@
   /* ---------- Map drawing ---------- */
   function renderMap(d) {
     stopReplay();
-    layers.route.clearLayers(); layers.markers.clearLayers(); layers.corridor.clearLayers(); stopMarkers = [];
+    layers.route.clearLayers(); layers.markers.clearLayers(); layers.corridor.clearLayers(); stopMarkers = []; restMarkers = [];
     const latlngs = d.route.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
     const bounds = L.latLngBounds(latlngs);
     map.flyToBounds(bounds, { ...fitPadding(), duration: reduceMotion ? 0 : 1.1 });
@@ -493,8 +555,10 @@
 
     L.marker(latlngs[0], { icon: wpIcon("start"), zIndexOffset: 500 }).bindPopup(`<div class="pt">Start</div>${esc(d.start.label)}`).addTo(layers.markers);
     L.marker(latlngs[latlngs.length - 1], { icon: wpIcon("finish"), zIndexOffset: 500 }).bindPopup(`<div class="pt">Finish</div>${esc(d.finish.label)}`).addTo(layers.markers);
+    const restAt = {}; (d.rest_stops || []).forEach((r) => { if (r.combined_with_fuel_stop) restAt[r.combined_with_fuel_stop] = r; });
     d.fuel_stops.forEach((x, i) => {
-      const icon = L.divIcon({ className: "fs", html: `<span class="core" style="--d:${(1.2 + i * 0.15).toFixed(2)}s">${x.stop}</span>`, iconSize: [30, 30], iconAnchor: [15, 15], popupAnchor: [0, -14] });
+      const rr = restAt[x.stop];
+      const icon = L.divIcon({ className: `fs${rr ? ` has-rest ${restKind(rr)}` : ""}`, html: `<span class="core" style="--d:${(1.2 + i * 0.15).toFixed(2)}s">${x.stop}</span>${rr ? `<span class="badge">${REST_ICON[restKind(rr)]}</span>` : ""}`, iconSize: [30, 30], iconAnchor: [15, 15], popupAnchor: [0, -14] });
       const m = L.marker([x.lat, x.lng], { icon, zIndexOffset: 1000 + i }).bindPopup(`
         <div class="pt">${x.stop}. ${esc(x.name)}</div>
         <div class="muted">${esc(x.address)}, ${esc(x.city)}, ${esc(x.state)}</div>
@@ -504,10 +568,28 @@
           <span>Cost</span><b>${money.format(x.cost)}</b>
           <span>Arrive with</span><b>${n1.format(x.fuel_on_arrival_gallons)} gal</b>
           <span>Mile</span><b>${n0.format(x.mile_marker)}</b>
-        </div>`).addTo(layers.markers);
+          <span>Arrive</span><b>${eta(x.arrival_after_hours)}</b>
+        </div>${rr ? `<div class="pop-rest">${REST_ICON[restKind(rr)]}${restLabel(rr)} here too</div>` : ""}`).addTo(layers.markers);
       m.on("mouseover", () => hot(i, true)); m.on("mouseout", () => hot(i, false));
       m.on("click", () => $$(".tl.stop")[i]?.scrollIntoView({ behavior: "smooth", block: "center" }));
       stopMarkers.push(m);
+    });
+    (d.rest_stops || []).forEach((r, j) => {
+      if (r.combined_with_fuel_stop || !r.station) return;
+      const k = restKind(r), st = r.station;
+      const icon = L.divIcon({ className: `rs ${k}`, html: `<span class="core" style="--d:${(1.4 + j * 0.15).toFixed(2)}s">${REST_ICON[k]}</span>`, iconSize: [26, 26], iconAnchor: [13, 13], popupAnchor: [0, -12] });
+      const m = L.marker([st.lat, st.lng], { icon, zIndexOffset: 900 + j }).bindPopup(`
+        <div class="pt">${restLabel(r)}</div>
+        <div class="muted">${esc(st.name)}, ${esc(st.city)}, ${esc(st.state)}</div>
+        <div class="pg">
+          <span>Driven</span><b>${n1.format(r.driving_hours_before)} h</b>
+          <span>Arrive</span><b>${eta(r.arrival_after_hours)}</b>
+          <span>Back on road</span><b>${eta(r.arrival_after_hours + r.duration_hours)}</b>
+          <span>Mile</span><b>${n0.format(r.mile_marker)}</b>
+        </div>`).addTo(layers.markers);
+      m.on("mouseover", () => restHot(j, true)); m.on("mouseout", () => restHot(j, false));
+      m.on("click", () => $(`.tl.rest[data-r="${j}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" }));
+      restMarkers[j] = m;
     });
     $("#replay").hidden = false;
   }
@@ -521,7 +603,7 @@
 
   /* ---------- Replay: drive a marker along the route ---------- */
   let replay = null;
-  function stopReplay() { if (replay) { cancelAnimationFrame(replay.raf); replay.marker.remove(); replay = null; $("#tank-cursor")?.classList.remove("on"); current?.fuel_stops.forEach((_, i) => hot(i, false)); $("#replay").lastChild.textContent = " Replay trip"; } }
+  function stopReplay() { if (replay) { cancelAnimationFrame(replay.raf); replay.marker.remove(); replay = null; $("#tank-cursor")?.classList.remove("on"); current?.fuel_stops.forEach((_, i) => hot(i, false)); current?.rest_stops?.forEach((_, j) => restHot(j, false)); $("#replay").lastChild.textContent = " Replay trip"; } }
   $("#replay").addEventListener("click", () => {
     if (replay) return stopReplay();
     if (!current) return;
@@ -538,10 +620,13 @@
       marker.setLatLng([a.lat + (b.lat - a.lat) * f, a.lng + (b.lng - a.lng) * f]);
       cursorAt(d, k * dist);
       d.fuel_stops.forEach((x, i) => hot(i, Math.abs(x.mile_marker - k * dist) < dist * 0.015));
+      (d.rest_stops || []).forEach((r, j) => restHot(j, Math.abs(r.mile_marker - k * dist) < dist * 0.015));
       if (k < 1) replay.raf = requestAnimationFrame(step); else setTimeout(stopReplay, 600);
     };
     replay.raf = requestAnimationFrame(step);
   });
+
+  map.on("popupopen", paintTimes);
 
   /* ---------- Boot ---------- */
   function loadOptionsFromURL() {
