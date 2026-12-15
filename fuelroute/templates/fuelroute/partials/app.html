@@ -51,7 +51,7 @@
     const next = theme() === "dark" ? "light" : "dark";
     document.documentElement.dataset.theme = next;
     localStorage.setItem("frp-theme", next);
-    $('meta[name="theme-color"]').content = next === "dark" ? "#0b0f17" : "#eef1f6";
+    $('meta[name="theme-color"]').content = next === "dark" ? "#1b1c1e" : "#ffffff";
   });
 
   function fitPadding() {
@@ -146,7 +146,6 @@
       items = [];
       if (field.dataset.field === "start" && "geolocation" in navigator) items.push({ kind: "locate", label: "Use my current location" });
       recent().forEach((r) => items.push({ kind: "recent", label: r, value: r }));
-      items.push({ kind: "hint", label: "Try a city, a ZIP like 60601, or 41.88,-87.63" });
       active = -1; paint("");
     };
     const search = async (q) => {
@@ -200,8 +199,8 @@
   }
 
   function wpIcon(kind) {
-    return L.divIcon({ className: `wp ${kind}`, html: `<span class="ring"></span><span class="core"><b>${kind === "start" ? "A" : "B"}</b></span>`,
-                       iconSize: [30, 48], iconAnchor: [15, 44], popupAnchor: [0, -40] });
+    return L.divIcon({ className: `wp ${kind}`, html: `<span class="core"><b>${kind === "start" ? "A" : "B"}</b></span>`,
+                       iconSize: [24, 24], iconAnchor: [12, 12], popupAnchor: [0, -12] });
   }
   function previewPoint(which, item) {
     if (item.lat == null) return;
@@ -240,7 +239,7 @@
     e.currentTarget.classList.toggle("spin");
     if (s.value && f.value) plan();
   });
-  $$("#lanes .chip").forEach((c) => c.addEventListener("click", () => {
+  $$("#lanes .lane-row").forEach((c) => c.addEventListener("click", () => {
     $("#start").value = c.dataset.start; $("#finish").value = c.dataset.finish; plan();
   }));
 
@@ -277,16 +276,16 @@
     } catch (e) {
       if (e.name === "AbortError") return;
       toast(e.message);
-      if (!current) $("#results").innerHTML = `<div class="card error-card reveal"><b>Couldn't plan that trip.</b><p>${esc(e.message)}</p></div>`;
+      if (!current) $("#results").innerHTML = `<div class="notice reveal"><b>Couldn't plan that trip.</b><p>${esc(e.message)}</p></div>`;
     } finally {
       clearTimeout(wake); $("#wake")?.remove(); setLoading(false);
     }
   }
   function setLoading(on) {
     $("#plan-btn").classList.toggle("loading", on);
-    $("#plan-btn .label").textContent = on ? "Finding the cheapest fills…" : "Plan cheapest route";
+    $("#plan-btn .label").textContent = on ? "Planning…" : "Plan route";
     $("#map-progress").hidden = !on;
-    if (on && !current) $("#results").innerHTML = '<div class="skeleton" style="height:150px"></div><div class="skeleton" style="height:120px"></div><div class="skeleton" style="height:220px"></div>';
+    if (on && !current) $("#results").innerHTML = '<div class="skeleton"></div><div class="skeleton" style="height:112px"></div><div class="skeleton" style="height:200px"></div>';
   }
   window.addEventListener("popstate", () => {
     const p = new URLSearchParams(location.search);
@@ -313,12 +312,12 @@
   }
 
   function hosText(h) {
-    if (!h) return ["–", ""];
+    if (!h) return ["–", "–"];
     const parts = [];
     if (h.ten_hour_resets) parts.push(`${h.ten_hour_resets} reset${h.ten_hour_resets > 1 ? "s" : ""}`);
     if (h.thirty_minute_breaks) parts.push(`${h.thirty_minute_breaks} break${h.thirty_minute_breaks > 1 ? "s" : ""}`);
-    if (!parts.length) return ["No rest due", "Fits inside one 8-hour stretch"];
-    return [parts.join(", "), `${n1.format(h.estimated_trip_hours)} h door to door`];
+    const t = h.estimated_trip_hours;
+    return [parts.length ? parts.join(", ") : "None due", `${Math.floor(t)}h ${String(Math.round((t % 1) * 60)).padStart(2, "0")}m`];
   }
 
   function restItem(r, j) {
@@ -347,25 +346,24 @@
     ].sort((a, b) => a.mile - b.mile || a.o - b.o);
     const hosH_total = d.hours_of_service?.estimated_trip_hours ?? d.route.duration_hours;
     const html = `
-      <div class="card hero reveal">
-        <div class="lane"><b>${esc(d.start.label)}</b> → <b>${esc(d.finish.label)}</b></div>
-        <div class="total num"><span id="total-v">$0</span></div>
-        <div class="sub">${n1.format(s.total_gallons)} gallons over ${s.number_of_stops} fuel stop${s.number_of_stops === 1 ? "" : "s"}</div>
-        ${s.savings_vs_corridor_average > 0.5 ? `<div class="savings"><svg viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg>
-          ${money.format(s.savings_vs_corridor_average)} less than paying the corridor average of $${s.corridor_average_price_per_gallon.toFixed(3)}/gal</div>` : ""}
-      </div>
-      <div class="stats reveal" style="animation-delay:.06s">
-        <div class="stat"><div class="l">Distance</div><div class="v" id="dist-v">0 mi</div><div class="h">${d.route.provider === "osrm" ? "Road distance, OSRM" : "Estimated"}</div></div>
-        <div class="stat"><div class="l">Drive time</div><div class="v">${Math.floor(d.route.duration_hours)}h ${Math.round((d.route.duration_hours % 1) * 60)}m</div><div class="h">At free-flow speeds</div></div>
-        <div class="stat"><div class="l">Avg price paid</div><div class="v">$${(s.average_price_per_gallon ?? 0).toFixed(3)}</div><div class="h">per gallon, ${s.stations_considered} stations scanned</div></div>
-        <div class="stat"><div class="l">Hours of service</div><div class="v">${hosV}</div><div class="h">${hosH}</div></div>
-      </div>
-      <div class="card chart-card reveal" style="animation-delay:.12s">
-        <div class="head"><h3>Fuel in the tank</h3><span class="legend-inline" id="tank-read"><span><i style="background:var(--accent)"></i>Level</span><span><i style="background:var(--bad)"></i>Reserve</span>${(d.rest_stops || []).length ? '<span><i style="background:var(--rest)"></i>Rest</span>' : ""}</span></div>
+      <section class="summary reveal">
+        <div class="lane"><b>${esc(d.start.label)}</b> to <b>${esc(d.finish.label)}</b></div>
+        <div class="total num" id="total-v">$0</div>
+        <div class="sub">Fuel for ${n1.format(s.total_gallons)} gal at ${s.number_of_stops} stop${s.number_of_stops === 1 ? "" : "s"}, $${(s.average_price_per_gallon ?? 0).toFixed(3)}/gal average</div>
+        ${s.savings_vs_corridor_average > 0.5 ? `<div class="savings"><b>${money.format(s.savings_vs_corridor_average)}</b> less than the corridor average of $${s.corridor_average_price_per_gallon.toFixed(3)}/gal</div>` : ""}
+        <dl class="facts">
+          <div><dt>Distance</dt><dd id="dist-v">0 mi</dd></div>
+          <div><dt>Driving</dt><dd>${Math.floor(d.route.duration_hours)}h ${String(Math.round((d.route.duration_hours % 1) * 60)).padStart(2, "0")}m</dd></div>
+          <div><dt>Rest</dt><dd>${hosV}</dd></div>
+          <div><dt>Door to door</dt><dd>${hosH}</dd></div>
+        </dl>
+      </section>
+      <section class="chart reveal" style="animation-delay:.05s">
+        <div class="sec-title"><h2>Fuel in the tank, gal</h2><span class="legend-inline" id="tank-read"><span><i style="background:var(--fuel)"></i>Level</span><span><i style="background:var(--bad)"></i>Reserve</span>${(d.rest_stops || []).length ? '<span><i style="background:var(--rest)"></i>Rest</span>' : ""}</span></div>
         ${tankChart(d)}
-      </div>
-      <div class="card stops-card reveal" style="animation-delay:.18s">
-        <div class="head"><h3>Stops</h3><span class="legend-inline"><span><i style="background:var(--accent)"></i>Fuel</span><span><i style="background:var(--rest)"></i>Rest</span></span></div>
+      </section>
+      <section class="stops reveal" style="animation-delay:.1s">
+        <div class="sec-title"><h2>Stops</h2><span class="legend-inline"><span><i style="background:var(--fuel)"></i>Fuel</span><span><i style="background:var(--rest)"></i>Rest</span></span></div>
         <ol class="timeline">
           <li class="tl endpoint"><span class="pin">A</span><div class="body"><div class="name">${esc(d.start.label)}</div>
             <label class="where depart">Leave <input type="datetime-local" id="depart" value="${localInputValue(departAt)}" aria-label="Departure time"></label>
@@ -377,21 +375,23 @@
               <div class="where">${esc(x.city)}, ${esc(x.state)} · mile ${n0.format(x.mile_marker)}${x.miles_off_route > 0.5 ? ` · ${n1.format(x.miles_off_route)} mi off route` : ""} · ${eta(x.arrival_after_hours)}</div>
               ${restAt[x.stop] ? `<div class="also ${restKind(restAt[x.stop])}">${REST_ICON[restKind(restAt[x.stop])]}Take the ${restLabel(restAt[x.stop]).toLowerCase()} here while you fuel</div>` : ""}
               <div class="row">
-                <span class="pill price" style="background:${priceColor(x.price_per_gallon, prices)}">$${x.price_per_gallon.toFixed(3)}</span>
+                <span class="pill price"><i style="background:${priceColor(x.price_per_gallon, prices)}"></i>$${x.price_per_gallon.toFixed(3)}</span>
                 <span class="pill">${n1.format(x.gallons)} gal</span>
                 <span class="pill">${money.format(x.cost)}</span>
-                <a class="dir" href="https://www.google.com/maps/dir/?api=1&destination=${x.lat},${x.lng}" target="_blank" rel="noopener">Directions ↗</a>
+                <a class="dir" href="https://www.google.com/maps/dir/?api=1&destination=${x.lat},${x.lng}" target="_blank" rel="noopener">Directions</a>
               </div>
             </div></li>`)(e.fuel, e.i)).join("")}
           <li class="tl endpoint finish"><span class="pin">B</span><div class="body"><div class="name">${esc(d.finish.label)}</div><div class="where">Arrive ${eta(hosH_total)} · ${n0.format(s.total_distance_miles)} mi, reserve intact</div></div></li>
         </ol>
+      </section>
+      <section class="reveal" style="animation-delay:.15s">
+      <div class="actions">
+        <button type="button" id="copy-link"><svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></svg>Share</button>
+        <button type="button" id="dl-json"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>JSON</button>
+        <a id="api-link" target="_blank" rel="noopener"><svg viewBox="0 0 24 24"><path d="M8 9l-4 3 4 3M16 9l4 3-4 3M14 5l-4 14"/></svg>API</a>
       </div>
-      <div class="actions reveal" style="animation-delay:.24s">
-        <button class="ghost" type="button" id="copy-link"><svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></svg>Share</button>
-        <button class="ghost" type="button" id="dl-json"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>JSON</button>
-        <a class="ghost" id="api-link" target="_blank" rel="noopener"><svg viewBox="0 0 24 24"><path d="M8 9l-4 3 4 3M16 9l4 3-4 3M14 5l-4 14"/></svg>API</a>
-      </div>
-      <div class="meta">${d.meta.route_from_cache ? "Route from cache" : `${d.meta.external_api_calls} routing call`} · planned in ${n0.format(d.meta.elapsed_ms)} ms</div>`;
+      <div class="meta">${d.meta.route_from_cache ? "Route from cache" : `${d.meta.external_api_calls} routing call`} · planned in ${n0.format(d.meta.elapsed_ms)} ms</div>
+      </section>`;
     $("#results").innerHTML = html;
     countUp($("#total-v"), s.total_fuel_cost, (v) => money.format(v));
     countUp($("#dist-v"), s.total_distance_miles, (v) => `${n0.format(v)} mi`);
@@ -447,7 +447,7 @@
 
   /* Price colour: green (cheapest) -> amber -> red (priciest) within a set. */
   function ramp(t) {
-    const stops = [[34, 197, 94], [234, 179, 8], [239, 68, 68]];
+    const stops = [[47, 158, 91], [218, 162, 40], [204, 68, 52]]; // oklch 62/.15/150, 77/.15/80, 58/.19/28
     const x = Math.max(0, Math.min(1, t)) * 2, i = Math.min(1, Math.floor(x)), f = x - i;
     const c = stops[i].map((v, k) => Math.round(v + (stops[i + 1][k] - v) * f));
     return `rgb(${c.join(",")})`;
@@ -486,7 +486,6 @@
     const marks = d.fuel_stops.map((x) => `<circle class="fill-mark" cx="${X(x.mile_marker)}" cy="${Y(x.fuel_on_arrival_gallons + x.gallons)}" r="4"/>`).join("");
     const rests = (d.rest_stops || []).map((r) => `<line class="rest-line ${restKind(r)}" x1="${X(r.mile_marker)}" x2="${X(r.mile_marker)}" y1="${PAD.t}" y2="${Y(0)}"><title>${restLabel(r)}, mile ${n0.format(r.mile_marker)}</title></line>`).join("");
     return `<svg class="tank" id="tank" viewBox="0 0 ${CW} ${CH}" preserveAspectRatio="none" role="img" aria-label="Fuel level along the trip">
-      <defs><linearGradient id="tank-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f59e0b" stop-opacity=".35"/><stop offset="1" stop-color="#f59e0b" stop-opacity="0"/></linearGradient></defs>
       <line class="axis" x1="${PAD.l}" x2="${CW - PAD.r}" y1="${Y(0)}" y2="${Y(0)}"/>
       <line class="reserve" x1="${PAD.l}" x2="${CW - PAD.r}" y1="${Y(reserve)}" y2="${Y(reserve)}"/>
       ${ticks}${mt}${rests}
@@ -536,13 +535,14 @@
       $("#toggle-corridor").hidden = false; $("#legend").hidden = false;
     }
 
-    const color = getComputedStyle(document.documentElement).getPropertyValue("--route").trim() || "#f59e0b";
-    L.polyline(latlngs, { color, weight: 16, opacity: 0.22, className: "route-glow", interactive: false }).addTo(layers.route);
-    const core = L.polyline(latlngs, { color, weight: 5, opacity: 1, className: "route-line", lineCap: "round", lineJoin: "round" }).addTo(layers.route);
-    const flow = L.polyline(latlngs, { color: "#fff", weight: 2.5, opacity: 1, className: "route-flow", interactive: false }).addTo(layers.route);
+    const css = getComputedStyle(document.documentElement);
+    const color = css.getPropertyValue("--route").trim(), casing = css.getPropertyValue("--surface").trim();
+    // A cased line, like a highway on a road atlas.
+    L.polyline(latlngs, { color: casing, weight: 8, opacity: 1, lineCap: "round", lineJoin: "round", interactive: false }).addTo(layers.route);
+    const core = L.polyline(latlngs, { color, weight: 4, opacity: 1, className: "route-line", lineCap: "round", lineJoin: "round" }).addTo(layers.route);
     // Draw the line once the camera has settled; a zoom mid-draw just shows it whole.
     const path = core.getElement();
-    const finish = () => { path.classList.remove("drawing"); flow.getElement()?.classList.add("on"); };
+    const finish = () => { path.classList.remove("drawing"); };
     if (path && !reduceMotion) {
       path.classList.add("drawing"); path.style.setProperty("--len", 1e5);
       map.once("moveend", () => {
