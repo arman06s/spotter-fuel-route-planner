@@ -444,12 +444,12 @@
       const mile = Math.max(0, Math.min(dist, ((x - PAD.l) / (CW - PAD.l - PAD.r)) * dist));
       cursorAt(d, mile);
     });
-    svg.addEventListener("mouseleave", () => { $("#tank-cursor").setAttribute("x1", -10); $("#tank-cursor").setAttribute("x2", -10); $("#tank-read").innerHTML = legend; });
+    svg.addEventListener("mouseleave", () => { $("#tank-cursor").classList.remove("on"); $("#tank-read").innerHTML = legend; });
   }
   function cursorAt(d, mile) {
     const dist = d.summary.total_distance_miles, x = PAD.l + (mile / dist) * (CW - PAD.l - PAD.r);
     const c = $("#tank-cursor"); if (!c) return;
-    c.setAttribute("x1", x); c.setAttribute("x2", x);
+    c.setAttribute("x1", x); c.setAttribute("x2", x); c.classList.add("on");
     $("#tank-read").innerHTML = `<span class="num">Mile ${n0.format(mile)} · ${n1.format(fuelAt(d, mile))} gal</span>`;
   }
 
@@ -521,7 +521,7 @@
 
   /* ---------- Replay: drive a marker along the route ---------- */
   let replay = null;
-  function stopReplay() { if (replay) { cancelAnimationFrame(replay.raf); replay.marker.remove(); replay = null; $("#replay").lastChild.textContent = " Replay trip"; } }
+  function stopReplay() { if (replay) { cancelAnimationFrame(replay.raf); replay.marker.remove(); replay = null; $("#tank-cursor")?.classList.remove("on"); current?.fuel_stops.forEach((_, i) => hot(i, false)); $("#replay").lastChild.textContent = " Replay trip"; } }
   $("#replay").addEventListener("click", () => {
     if (replay) return stopReplay();
     if (!current) return;
