@@ -136,3 +136,60 @@ class RouteApiTests(SimpleTestCase):
     def _cfg():
         from django.conf import settings
         return dict(settings.FUEL_ROUTE)
+
+
+class PlannerUiAndOptionsTests(SimpleTestCase):
+    def setUp(self):
+        cache.clear()
+        patcher = mock.patch("fuelroute.services.planner.get_routing_client", return_value=FakeClient())
+        self.addCleanup(patcher.stop)
+        patcher.start()
+
+    def test_bare_city_names_resolve_locally(self):
+        resp = self.client.get("/api/route", {"start": "Chicago", "finish": "Denver CO"})
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertEqual(body["start"]["label"], "Chicago, IL")
+        self.assertEqual(body["finish"]["resolved_by"], "city")
+        self.assertNotIn("nominatim", body["meta"]["external_apis"])
+
+    def test_places_suggestions(self):
+        labels = [r["label"] for r in self.client.get("/api/places", {"q": "chi"}).json()["results"]]
+        self.assertEqual(labels[0], "Chicago, IL")
+        zips = self.client.get("/api/places", {"q": "6060"}).json()["results"]
+        self.assertTrue(all(r["kind"] == "zip" and r["value"].startswith("6060") for r in zips))
+        coords = self.client.get("/api/places", {"q": "41.88,-87.63"}).json()["results"]
+        self.assertEqual(coords[0]["kind"], "coordinates")
+        self.assertEqual(self.client.get("/api/places", {"q": ""}).json()["results"], [])
+
+    def test_vehicle_options_change_the_plan(self):
+        spec = self.client.get("/api/route", {"start": "Chicago, IL", "finish": "Denver, CO"}).json()
+        truck = self.client.get("/api/route", {"start": "Chicago, IL", "finish": "Denver, CO",
+                                                "mpg": "6.5", "max_range_miles": "1000"}).json()
+        self.assertEqual(truck["summary"]["mpg"], 6.5)
+        self.assertGreater(truck["summary"]["total_gallons"], spec["summary"]["total_gallons"])
+        self.assertEqual(self.client.get("/api/route", {"start": "Chicago, IL", "finish": "Denver, CO", "mpg": "0"}).status_code, 400)
+
+    def test_summary_extras_and_corridor_layer(self):
+        body = self.client.get("/api/route", {"start": "Chicago, IL", "finish": "Denver, CO", "include_corridor": "1"}).json()
+        s = body["summary"]
+        self.assertGreaterEqual(s["savings_vs_corridor_average"], 0)
+        self.assertAlmostEqual(s["estimated_co2_kg"], s["total_gallons"] * 10.18, delta=0.2)
+        hos = body["hours_of_service"]
+        self.assertGreaterEqual(hos["estimated_trip_hours"], hos["driving_hours"])
+        chosen = [c for c in body["corridor_stations"] if c["chosen"]]
+        self.assertEqual(len(chosen), s["number_of_stops"])
+        self.assertNotIn("corridor_stations", self.client.get("/api/route", {"start": "Chicago, IL", "finish": "Denver, CO"}).json())
+
+    def test_hours_of_service_estimate(self):
+        from fuelroute.services.planner import hours_of_service
+        self.assertEqual(hours_of_service(7)["ten_hour_resets"], 0)
+        self.assertEqual(hours_of_service(7)["thirty_minute_breaks"], 0)
+        long = hours_of_service(30)
+        self.assertEqual((long["duty_periods"], long["ten_hour_resets"], long["thirty_minute_breaks"]), (3, 2, 2))  # legs of 11, 11 and 8 hours
+        self.assertAlmostEqual(long["estimated_trip_hours"], 30 + 1.0 + 20)
+
+    def test_map_page_without_a_trip(self):
+        resp = self.client.get("/api/route/map")
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, 'id="defaults-data"')

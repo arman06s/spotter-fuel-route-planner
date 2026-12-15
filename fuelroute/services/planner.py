@@ -1,6 +1,7 @@
 """Glue: places in, route + cheapest fuel plan out."""
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass
 
@@ -14,6 +15,15 @@ from .routing import Route, get_routing_client
 from .stations import StationOnRoute, get_station_index
 
 MAX_GEOMETRY_POINTS = 1500
+MAX_CORRIDOR_STATIONS = 800
+# EPA: burning one gallon of diesel emits about 10.18 kg of CO2.
+CO2_KG_PER_GALLON_DIESEL = 10.18
+# FMCSA property-carrying hours of service (simplified): 11 hours driving per
+# duty period, a 30-minute break after 8 hours driving, 10 hours off between periods.
+HOS_DRIVING_LIMIT_H = 11.0
+HOS_BREAK_AFTER_H = 8.0
+HOS_BREAK_H = 0.5
+HOS_RESET_H = 10.0
 
 
 @dataclass(frozen=True)
@@ -52,7 +62,29 @@ def _thin(points: list[LatLng], limit: int) -> list[LatLng]:
     return [points[round(i * step)] for i in range(limit)]
 
 
-def plan_trip(start_query: str, finish_query: str, options: PlanOptions | None = None) -> dict:
+def hours_of_service(driving_hours: float) -> dict:
+    """Rough FMCSA hours-of-service estimate for one driver (no sleeper split, no 70-hour cap)."""
+    periods = max(1, math.ceil(driving_hours / HOS_DRIVING_LIMIT_H - 1e-9))
+    resets = periods - 1
+    breaks = 0
+    remaining = driving_hours
+    for _ in range(periods):
+        leg = min(remaining, HOS_DRIVING_LIMIT_H)
+        breaks += 1 if leg > HOS_BREAK_AFTER_H else 0
+        remaining -= leg
+    return {
+        "driving_hours": round(driving_hours, 2),
+        "duty_periods": periods,
+        "ten_hour_resets": resets,
+        "thirty_minute_breaks": breaks,
+        "estimated_trip_hours": round(driving_hours + breaks * HOS_BREAK_H + resets * HOS_RESET_H, 2),
+        "rule": "FMCSA 11-hour driving limit, 30-minute break after 8 hours, 10 hours off duty",
+    }
+
+
+def plan_trip(
+    start_query: str, finish_query: str, options: PlanOptions | None = None, include_corridor: bool = False
+) -> dict:
     opts = options or PlanOptions.defaults()
     t0 = time.perf_counter()
     external_calls: list[str] = []
@@ -110,7 +142,10 @@ def plan_trip(start_query: str, finish_query: str, options: PlanOptions | None =
         for s in stops
     ]
 
-    return {
+    corridor_avg = sum(s.station.price for s in nearby) / len(nearby) if nearby else None
+    savings = round(total_gallons * corridor_avg - total_cost, 2) if corridor_avg else None
+
+    result = {
         "start": start.as_dict(),
         "finish": finish.as_dict(),
         "route": {
@@ -131,7 +166,11 @@ def plan_trip(start_query: str, finish_query: str, options: PlanOptions | None =
             "reserve_miles": opts.reserve_miles,
             "stop_cost_usd": opts.stop_cost,
             "stations_considered": len(nearby),
+            "corridor_average_price_per_gallon": round(corridor_avg, 3) if corridor_avg else None,
+            "savings_vs_corridor_average": savings,
+            "estimated_co2_kg": round(total_gallons * CO2_KG_PER_GALLON_DIESEL, 1),
         },
+        "hours_of_service": hours_of_service(route.duration_hours),
         "map": {"type": "FeatureCollection", "features": features},
         "meta": {
             "external_api_calls": len(external_calls),
@@ -140,6 +179,20 @@ def plan_trip(start_query: str, finish_query: str, options: PlanOptions | None =
             "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
         },
     }
+    if include_corridor:
+        # Every station the optimizer could choose from, for the price layer on the map.
+        chosen = {p.ref.station.opis_id for p in plan.purchases}
+        pool = sorted(nearby, key=lambda s: s.mile)
+        if len(pool) > MAX_CORRIDOR_STATIONS:
+            step = len(pool) / MAX_CORRIDOR_STATIONS
+            pool = [pool[int(i * step)] for i in range(MAX_CORRIDOR_STATIONS)]
+        result["corridor_stations"] = [
+            {"name": s.station.name, "city": s.station.city, "state": s.station.state,
+             "price_per_gallon": round(s.station.price, 3), "lat": s.station.lat, "lng": s.station.lng,
+             "mile_marker": round(s.mile, 1), "chosen": s.station.opis_id in chosen}
+            for s in pool
+        ]
+    return result
 
 
 __all__ = ["PlanOptions", "plan_trip", "InfeasibleRoute"]

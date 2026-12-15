@@ -9,4 +9,5 @@ urlpatterns = [
     path("api/health", views.health, name="health"),
     path("api/route", views.route, name="route"),
     path("api/route/map", views.route_map, name="route-map"),
+    path("api/places", views.places, name="places"),
 ]

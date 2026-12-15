@@ -41,6 +41,29 @@ memory once per process.
 | `stop_cost` | no | `10` | dollars charged per stop when choosing stops (see below); `0` = cheapest fuel only |
 | `reserve_miles` | no | `50` | fuel kept in the tank at departure and on arrival |
 | `corridor_miles` | no | `10` | how far from the route a station may be |
+| `mpg` | no | `10` | fuel economy (brief: 10) |
+| `max_range_miles` | no | `500` | range on a full tank (brief: 500) |
+| `include_corridor` | no | off | `1` adds `corridor_stations`: every station the optimizer considered, for a price layer |
+
+`start` and `finish` also accept a bare city (`Chicago` resolves to the largest
+US city of that name) and `City ST` without a comma, all resolved locally.
+
+The response also carries `summary.savings_vs_corridor_average`,
+`summary.estimated_co2_kg` (EPA 10.18 kg CO2 per gallon of diesel) and an
+`hours_of_service` estimate (FMCSA 11-hour driving limit, 30-minute break after
+8 hours, 10 hours off between shifts; single driver, no sleeper split).
+
+### `GET /api/places?q=chi`
+
+Search-box suggestions from local ZIP code data, no external calls: city
+prefixes ranked by size, ZIP prefixes, or a `lat,lng` pair.
+
+### `GET /` and `GET /api/route/map?start=…&finish=…`
+
+The planner UI: search with suggestions, popular freight lanes, pick points on
+the map, truck settings, animated route, corridor price layer, fuel-in-tank
+chart, stop timeline, trip replay, share link and JSON download. A link with
+`start` and `finish` renders the plan on the server, so it can be shared.
 
 Response (trimmed; numbers are illustrative):
 

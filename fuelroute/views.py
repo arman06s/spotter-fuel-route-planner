@@ -8,7 +8,7 @@ from django.urls import reverse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_http_methods
 
-from .services.geocoding import GeocodingError
+from .services.geocoding import GeocodingError, suggest
 from .services.optimizer import InfeasibleRoute
 from .services.planner import PlanOptions, plan_trip
 from .services.routing import RoutingError
@@ -55,19 +55,26 @@ def _parse(request: HttpRequest) -> tuple[str, str, PlanOptions]:
         raise BadRequest("Both 'start' and 'finish' are required, e.g. start=Chicago, IL&finish=Denver, CO")
     d = PlanOptions.defaults()
     corridor = _float(data, "corridor_miles", d.corridor_miles, 0.5, 50)
-    reserve = _float(data, "reserve_miles", d.reserve_miles, 0, d.max_range_miles / 2)
+    max_range = _float(data, "max_range_miles", d.max_range_miles, 100, 2500)
+    mpg = _float(data, "mpg", d.mpg, 2, 40)
+    reserve = _float(data, "reserve_miles", min(d.reserve_miles, max_range / 2), 0, max_range / 2)
     stop_cost = _float(data, "stop_cost", d.stop_cost, 0, 500)
-    return start, finish, PlanOptions(corridor, reserve, d.max_range_miles, d.mpg, stop_cost)
+    return start, finish, PlanOptions(corridor, reserve, max_range, mpg, stop_cost)
+
+
+def _flag(data: dict, key: str) -> bool:
+    return str(data.get(key, "")).lower() in ("1", "true", "yes", "on")
 
 
 def _error(status: int, code: str, message: str, **extra) -> JsonResponse:
     return JsonResponse({"error": {"code": code, "message": message, **extra}}, status=status)
 
 
-def _plan(request: HttpRequest) -> tuple[dict | None, JsonResponse | None]:
+def _plan(request: HttpRequest, include_corridor: bool = False) -> tuple[dict | None, JsonResponse | None]:
     try:
         start, finish, opts = _parse(request)
-        return plan_trip(start, finish, opts), None
+        include_corridor = include_corridor or _flag(_params(request), "include_corridor")
+        return plan_trip(start, finish, opts, include_corridor=include_corridor), None
     except BadRequest as exc:
         return None, _error(400, "bad_request", str(exc))
     except GeocodingError as exc:
@@ -92,13 +99,33 @@ def route(request: HttpRequest) -> JsonResponse:
 
 
 @require_GET
+def places(request: HttpRequest) -> JsonResponse:
+    """Search-box suggestions: cities, ZIP codes or coordinates. Local only, no external calls."""
+    q = request.GET.get("q", "")[:80]
+    resp = JsonResponse({"query": q, "results": suggest(q)})
+    resp["Cache-Control"] = "public, max-age=86400"
+    return resp
+
+
+@require_GET
 def route_map(request: HttpRequest):
-    form = {"start": request.GET.get("start", ""), "finish": request.GET.get("finish", "")}
-    result, err = _plan(request)
+    """The planner UI. With start and finish it renders the plan server-side
+    (shareable link, works without JS); the page then re-plans in place via the API."""
+    form = {k: request.GET.get(k, "") for k in ("start", "finish")}
+    if not (form["start"] and form["finish"]):
+        return render(request, "fuelroute/map.html", {**form, "defaults": _defaults()})
+    result, err = _plan(request, include_corridor=True)
     if err:
         message = json.loads(err.content)["error"]["message"]
-        return render(request, "fuelroute/map.html", {**form, "error": message}, status=err.status_code)
-    return render(request, "fuelroute/map.html", {**form, "result": result})
+        return render(request, "fuelroute/map.html", {**form, "error": message, "defaults": _defaults()},
+                      status=err.status_code)
+    return render(request, "fuelroute/map.html", {**form, "result": result, "defaults": _defaults()})
+
+
+def _defaults() -> dict:
+    d = PlanOptions.defaults()
+    return {"mpg": d.mpg, "max_range_miles": d.max_range_miles, "reserve_miles": d.reserve_miles,
+            "stop_cost": d.stop_cost, "corridor_miles": d.corridor_miles}
 
 
 @require_GET
@@ -108,4 +135,4 @@ def health(request: HttpRequest) -> JsonResponse:
 
 @require_GET
 def index(request: HttpRequest):
-    return render(request, "fuelroute/map.html", {"start": "", "finish": ""})
+    return render(request, "fuelroute/map.html", {"start": "", "finish": "", "defaults": _defaults()})

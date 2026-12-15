@@ -3,9 +3,13 @@
 Accepted forms, resolved locally from bundled US ZIP code data:
     "41.8781,-87.6298"       latitude,longitude
     "60601"                  5-digit ZIP code
-    "Chicago, IL"            city and state code
+    "Chicago, IL"            city and state code (comma optional)
     "Chicago, Illinois"      city and state name
+    "Chicago"                bare city: the largest US city of that name
 Anything else falls back to Nominatim (OpenStreetMap), if enabled.
+
+``suggest()`` powers the search box: prefix matches on city names and ZIP
+codes, ranked by city size (number of ZIP codes, a cheap population proxy).
 """
 from __future__ import annotations
 
@@ -72,20 +76,70 @@ def normalize_city(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", s)
 
 
+@dataclass(frozen=True)
+class City:
+    name: str
+    state: str
+    lat: float
+    lng: float
+    size: int  # ZIP codes whose primary city this is
+
+    @property
+    def label(self) -> str:
+        return f"{self.name}, {self.state}"
+
+
 @lru_cache(maxsize=1)
-def city_centroids() -> dict[tuple[str, str], LatLng]:
-    """(normalized city, state) -> mean coordinate of the city's ZIP codes."""
-    acc: dict[tuple[str, str], list[LatLng]] = defaultdict(list)
+def _city_table() -> dict[tuple[str, str], City]:
+    """(normalized city, state) -> City, centroid of the city's ZIP codes."""
+    pts: dict[tuple[str, str], list[LatLng]] = defaultdict(list)
+    primary: dict[tuple[str, str], int] = defaultdict(int)
+    names: dict[tuple[str, str], str] = {}
     for z in zipcodes.list_all():
         if z.get("zip_code_type") == "MILITARY" or not z.get("lat"):
             continue
         pt = (float(z["lat"]), float(z["long"]))
-        for city in [z["city"], *z.get("acceptable_cities", [])]:
-            acc[(normalize_city(city), z["state"])].append(pt)
+        for i, city in enumerate([z["city"], *z.get("acceptable_cities", [])]):
+            key = (normalize_city(city), z["state"])
+            pts[key].append(pt)
+            if i == 0:
+                primary[key] += 1
+                names.setdefault(key, city.title())
+            else:
+                names.setdefault(key, city.title())
     return {
-        key: (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts))
-        for key, pts in acc.items()
+        key: City(names[key], key[1], sum(p[0] for p in v) / len(v), sum(p[1] for p in v) / len(v), primary[key])
+        for key, v in pts.items()
     }
+
+
+def city_centroids() -> dict[tuple[str, str], LatLng]:
+    return {k: (c.lat, c.lng) for k, c in _city_table().items()}
+
+
+@lru_cache(maxsize=1)
+def _cities_by_name() -> dict[str, list[City]]:
+    """normalized city -> its Cities across states, biggest first."""
+    out: dict[str, list[City]] = defaultdict(list)
+    for (norm, _), city in _city_table().items():
+        out[norm].append(city)
+    for v in out.values():
+        v.sort(key=lambda c: -c.size)
+    return dict(out)
+
+
+@lru_cache(maxsize=1)
+def _ranked_cities() -> list[tuple[str, City]]:
+    return sorted(((norm, c) for (norm, _), c in _city_table().items()), key=lambda t: (-t[1].size, t[0]))
+
+
+@lru_cache(maxsize=1)
+def _zip_rows() -> list[tuple[str, str, str, float, float]]:
+    return [
+        (z["zip_code"], z["city"].title(), z["state"], float(z["lat"]), float(z["long"]))
+        for z in zipcodes.list_all()
+        if z.get("lat") and z.get("zip_code_type") != "MILITARY"
+    ]
 
 
 def _state_code(text: str) -> str | None:
@@ -107,14 +161,33 @@ def _local(query: str) -> Place | None:
             z = hits[0]
             return Place(query, f"{z['city']}, {z['state']} {z['zip_code']}", float(z["lat"]), float(z["long"]), "zip")
         return None
-    if "," in query:
-        city, _, state = query.rpartition(",")
-        code = _state_code(state)
-        if code and city.strip():
-            pt = city_centroids().get((normalize_city(city), code))
-            if pt:
-                return Place(query, f"{city.strip().title()}, {code}", pt[0], pt[1], "city")
+    city, code = _split_city_state(query)
+    if city and code:
+        c = _city_table().get((normalize_city(city), code))
+        return Place(query, f"{city.strip().title()}, {code}", c.lat, c.lng, "city") if c else None
+    if "," in query:  # "Atlantis, ZZ": the part after the comma is not a state
+        return None
+    if city and not any(ch.isdigit() for ch in city):
+        matches = _cities_by_name().get(normalize_city(city))
+        if matches:
+            c = matches[0]
+            return Place(query, c.label, c.lat, c.lng, "city")
     return None
+
+
+def _split_city_state(query: str) -> tuple[str, str | None]:
+    """'Chicago, IL' / 'Chicago IL' / 'Salt Lake City, Utah' -> (city, code); bare city -> (city, None)."""
+    q = query.strip()
+    if "," in q:
+        city, _, state = q.rpartition(",")
+        return city.strip(), _state_code(state)
+    words = q.split()
+    for n in (2, 1):  # "New York" as a state name, then "NY"
+        if len(words) > n:
+            code = _state_code(" ".join(words[-n:]))
+            if code:
+                return " ".join(words[:-n]), code
+    return q, None
 
 
 def _nominatim(query: str) -> Place | None:
@@ -139,6 +212,10 @@ def _nominatim(query: str) -> Place | None:
     return place
 
 
+def _not_found(query: str) -> str:
+    return f"Couldn't find '{query}'. Try a US city like 'Chicago' or 'Austin, TX', a ZIP code, or 'lat,lng'."
+
+
 def geocode(query: str, counter: list[str] | None = None) -> Place:
     """Resolve ``query`` to a US location. ``counter`` collects external calls made."""
     if not query or not query.strip():
@@ -152,9 +229,52 @@ def geocode(query: str, counter: list[str] | None = None) -> Place:
             place = _nominatim(query)
         except requests.RequestException as exc:
             logger.warning("Nominatim lookup failed for %r: %s", query, exc)
-            raise GeocodingError(f"Could not look up '{query}'. Try 'City, ST', a ZIP code or 'lat,lng'.") from exc
+            raise GeocodingError(_not_found(query)) from exc
     if place is None:
-        raise GeocodingError(f"Could not find '{query}'. Try 'City, ST', a ZIP code or 'lat,lng'.")
+        raise GeocodingError(_not_found(query))
     if not in_usa(place.point):
         raise GeocodingError(f"'{query}' is outside the USA.")
     return place
+
+
+def suggest(query: str, limit: int = 8) -> list[dict]:
+    """Search-box suggestions for ``query``; cheap, local, no external calls."""
+    q = (query or "").strip()
+    if not q:
+        return []
+    if m := _LATLNG.match(q):
+        lat, lng = float(m.group(1)), float(m.group(2))
+        if -90 <= lat <= 90 and -180 <= lng <= 180 and in_usa((lat, lng)):
+            return [{"label": f"{lat:.5f}, {lng:.5f}", "value": f"{lat:.5f},{lng:.5f}", "kind": "coordinates",
+                     "lat": lat, "lng": lng}]
+        return []
+    if q.isdigit():
+        if len(q) < 3:
+            return []
+        out = []
+        for zip_code, city, state, lat, lng in _zip_rows():
+            if zip_code.startswith(q):
+                out.append({"label": f"{zip_code} · {city}, {state}", "value": zip_code, "kind": "zip",
+                            "lat": lat, "lng": lng})
+                if len(out) >= limit:
+                    break
+        return out
+    city, code = _split_city_state(q)
+    if not code and "," not in q:
+        city = q
+    norm = normalize_city(city)
+    if not norm:
+        return []
+    exact, prefix = [], []
+    for name, c in _ranked_cities():
+        if (code and c.state != code) or not c.size or not in_usa((c.lat, c.lng)):
+            continue
+        if name == norm:
+            exact.append(c)
+        elif name.startswith(norm):
+            prefix.append(c)
+        if len(exact) >= limit:
+            break
+    hits = (exact + prefix)[:limit]
+    return [{"label": c.label, "value": c.label, "kind": "city", "lat": round(c.lat, 5),
+             "lng": round(c.lng, 5)} for c in hits]
