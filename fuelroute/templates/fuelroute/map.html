@@ -43,8 +43,12 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
   const map = L.map("map").setView([39.5, -98.35], 4);
-  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-    maxZoom: 18, attribution: "&copy; OpenStreetMap contributors"
+  // OSM's tile servers require a Referer header; Django's default
+  // same-origin referrer policy would strip it, so set it per tile request.
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 18,
+    referrerPolicy: "strict-origin-when-cross-origin",
+    attribution: "&copy; OpenStreetMap contributors"
   }).addTo(map);
   const el = document.getElementById("route-data");
   if (el) {
