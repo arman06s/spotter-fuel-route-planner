@@ -538,7 +538,7 @@
     const css = getComputedStyle(document.documentElement);
     const color = css.getPropertyValue("--route").trim(), casing = css.getPropertyValue("--surface").trim();
     // A cased line, like a highway on a road atlas.
-    L.polyline(latlngs, { color: casing, weight: 8, opacity: 1, lineCap: "round", lineJoin: "round", interactive: false }).addTo(layers.route);
+    L.polyline(latlngs, { color: casing, weight: 8, opacity: 1, className: "route-casing", lineCap: "round", lineJoin: "round", interactive: false }).addTo(layers.route);
     const core = L.polyline(latlngs, { color, weight: 4, opacity: 1, className: "route-line", lineCap: "round", lineJoin: "round" }).addTo(layers.route);
     // Draw the line once the camera has settled; a zoom mid-draw just shows it whole.
     const path = core.getElement();
