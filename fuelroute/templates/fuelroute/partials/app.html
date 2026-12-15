@@ -19,15 +19,12 @@
   const OPTION_KEYS = ["mpg", "max_range_miles", "stop_cost", "corridor_miles"];
 
   /* ---------- Map ---------- */
-  const TILES = {
-    dark: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
-    light: "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png",
-  };
-  const map = L.map("map", { zoomControl: false, preferCanvas: false, zoomSnap: 0.25 }).setView([39.5, -96], 4.5);
+  const map = L.map("map", { zoomControl: false, zoomSnap: 0.25 }).setView([39.5, -96], 4.5);
   L.control.zoom({ position: "topright" }).addTo(map);
-  const tiles = L.tileLayer(TILES[theme()], {
-    maxZoom: 19, subdomains: "abcd", detectRetina: true,
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
+  // OSM tiles need a Referer; Django's same-origin policy would strip it.
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19, referrerPolicy: "strict-origin-when-cross-origin",
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
   }).addTo(map);
   const layers = { corridor: L.layerGroup(), route: L.layerGroup().addTo(map), markers: L.layerGroup().addTo(map), temp: L.layerGroup().addTo(map) };
   let stopMarkers = [];
@@ -38,7 +35,6 @@
     const next = theme() === "dark" ? "light" : "dark";
     document.documentElement.dataset.theme = next;
     localStorage.setItem("frp-theme", next);
-    tiles.setUrl(TILES[next]);
     $('meta[name="theme-color"]').content = next === "dark" ? "#0b0f17" : "#eef1f6";
   });
 
@@ -480,15 +476,20 @@
 
     const color = getComputedStyle(document.documentElement).getPropertyValue("--route").trim() || "#f59e0b";
     L.polyline(latlngs, { color, weight: 16, opacity: 0.22, className: "route-glow", interactive: false }).addTo(layers.route);
-    const core = L.polyline(latlngs, { color, weight: 5, opacity: 1, className: "route-core", lineCap: "round", lineJoin: "round" }).addTo(layers.route);
+    const core = L.polyline(latlngs, { color, weight: 5, opacity: 1, className: "route-line", lineCap: "round", lineJoin: "round" }).addTo(layers.route);
     const flow = L.polyline(latlngs, { color: "#fff", weight: 2.5, opacity: 1, className: "route-flow", interactive: false }).addTo(layers.route);
+    // Draw the line once the camera has settled; a zoom mid-draw just shows it whole.
     const path = core.getElement();
-    if (path) {
-      const len = path.getTotalLength(); path.style.setProperty("--len", len);
-      path.addEventListener("animationend", () => flow.getElement()?.classList.add("on"), { once: true });
-      // Leaflet rewrites the path on zoom; keep the dash length right afterwards.
-      map.on("zoomend", () => { path.style.animation = "none"; path.style.strokeDasharray = "none"; });
-    }
+    const finish = () => { path.classList.remove("drawing"); flow.getElement()?.classList.add("on"); };
+    if (path && !reduceMotion) {
+      path.classList.add("drawing"); path.style.setProperty("--len", 1e5);
+      map.once("moveend", () => {
+        path.style.setProperty("--len", path.getTotalLength());
+        path.style.animation = "none"; void path.getBoundingClientRect(); path.style.animation = "";
+        path.addEventListener("animationend", finish, { once: true });
+        map.once("zoomstart", finish);
+      });
+    } else finish();
 
     L.marker(latlngs[0], { icon: wpIcon("start"), zIndexOffset: 500 }).bindPopup(`<div class="pt">Start</div>${esc(d.start.label)}`).addTo(layers.markers);
     L.marker(latlngs[latlngs.length - 1], { icon: wpIcon("finish"), zIndexOffset: 500 }).bindPopup(`<div class="pt">Finish</div>${esc(d.finish.label)}`).addTo(layers.markers);

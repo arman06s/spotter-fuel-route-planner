@@ -25,13 +25,16 @@
   button { font: inherit; color: inherit; cursor: pointer; }
   a { color: var(--accent); text-decoration: none; }
   a:hover { text-decoration: underline; }
-  svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  svg:not(.leaflet-zoom-animated) { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
   kbd { font: 600 11px var(--mono); padding: 2px 6px; border-radius: 6px; background: var(--card-2); border: 1px solid var(--line); }
   .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
   .muted { color: var(--muted); }
 
   #map { position: fixed; inset: 0; background: var(--bg); }
   .leaflet-container { font: inherit; background: var(--bg); }
+  /* One keyless basemap (OpenStreetMap), tuned per theme with CSS filters. */
+  [data-theme="dark"] .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.82) contrast(.92) saturate(.35); }
+  [data-theme="light"] .leaflet-tile-pane { filter: saturate(.7) contrast(.96); }
   .leaflet-control-zoom { border: 0 !important; box-shadow: var(--shadow) !important; border-radius: 12px !important; overflow: hidden; }
   .leaflet-control-zoom a { background: var(--panel) !important; color: var(--text) !important; border-color: var(--line) !important;
                             backdrop-filter: blur(16px); width: 36px !important; height: 36px !important; line-height: 36px !important; }
@@ -267,7 +270,7 @@
   .leaflet-container a.leaflet-popup-close-button { color: var(--muted); }
   .leaflet-tooltip.price-tip { background: var(--popup); color: var(--text); border: 0; box-shadow: var(--shadow); border-radius: 8px; font: 600 12px var(--mono); }
   .leaflet-tooltip.price-tip::before { display: none; }
-  .route-core { stroke-dasharray: var(--len); stroke-dashoffset: var(--len); animation: draw 1.8s var(--ease) forwards; }
+  .route-line.drawing { stroke-dasharray: var(--len); stroke-dashoffset: var(--len); animation: draw 1.6s var(--ease) forwards; }
   .route-flow { stroke-dasharray: 2 18; animation: flow 1.2s linear infinite; opacity: 0; transition: opacity .6s; }
   .route-flow.on { opacity: .9; }
   @keyframes flow { to { stroke-dashoffset: -20; } }
