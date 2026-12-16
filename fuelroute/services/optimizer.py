@@ -18,6 +18,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Generic, Sequence, TypeVar
 
+import numpy as np
+
 T = TypeVar("T")
 EPS = 1e-9
 
@@ -170,59 +172,49 @@ def plan_fuel_stops_with_stop_cost(
         raise InfeasibleRoute(
             f"No fuel station within the first {reserve_miles:.0f} miles of the route.", at_mile=0.0
         )
-    INF = float("inf")
+    INF = np.inf
     n = len(stations)
     unit_price = [c.price * q / mpg for c in stations]  # dollars per fuel unit
     stop_costs = [stop_cost if c.stop_cost is None else c.stop_cost for c in stations]
+    levels = np.arange(cap + 1, dtype=float)
 
-    # value[i][f]: min cost from station i arriving with f units; choice[i][f]: units held on leaving.
-    value: list[list[float]] = [None] * n  # type: ignore[list-item]
-    choice: list[list[int]] = [None] * n  # type: ignore[list-item]
+    # Backward pass, one fuel-level array per station (NumPy does the inner loop).
+    # after[i][g]: min cost from the next node when leaving station i with g units
+    # (inf when g can't cover the gap). value[i][f]: min cost from station i when
+    # arriving with f units, either driving on (after[f]) or stopping and leaving
+    # with the best g > f: stop_cost + min over g of (price * (g - f) + after[g]).
+    # The min over g >= f+1 is a suffix minimum, so each station costs O(levels).
+    after: list[np.ndarray] = [None] * n  # type: ignore[list-item]
+    nxt: np.ndarray | None = None
     for i in range(n - 1, -1, -1):
         gap = (pos[i + 1] if i + 1 < n else end) - pos[i]
-        nxt = value[i + 1] if i + 1 < n else None
-
-        def after(g: int) -> float:  # cost from the next node leaving here with g units
-            left = g - gap
-            if left < 0:
-                return INF
-            if nxt is None:
-                return 0.0
-            return nxt[left]
-
-        p = unit_price[i]
-        # suffix minimum of p*g + after(g) for g in [f+1, cap]
-        tail = [INF] * (cap + 2)
-        tail_arg = [-1] * (cap + 2)
-        for g in range(cap, -1, -1):
-            v = p * g + after(g)
-            if v < tail[g + 1]:
-                tail[g], tail_arg[g] = v, g
-            else:
-                tail[g], tail_arg[g] = tail[g + 1], tail_arg[g + 1]
-        row, pick = [INF] * (cap + 1), [0] * (cap + 1)
-        for f in range(cap + 1):
-            best, arg = after(f), f
-            if f < cap and tail[f + 1] < INF:
-                buy = stop_costs[i] + tail[f + 1] - p * f
-                if buy < best - 1e-12:
-                    best, arg = buy, tail_arg[f + 1]
-            row[f], pick[f] = best, arg
-        value[i], choice[i] = row, pick
+        a = np.full(cap + 1, INF)
+        if gap <= cap:
+            a[gap:] = 0.0 if nxt is None else nxt[: cap + 1 - gap]
+        tail = np.minimum.accumulate((unit_price[i] * levels + a)[::-1])[::-1]
+        buy = np.full(cap + 1, INF)
+        buy[:-1] = stop_costs[i] + tail[1:] - unit_price[i] * levels[:-1]
+        after[i] = a
+        nxt = np.where(buy < a - 1e-12, buy, a)
 
     fuel = reserve - pos[0]
-    if value[0][fuel] == INF:
+    if nxt[fuel] == INF:
         # Report the first gap the tank cannot span, as the greedy does.
         plan_fuel_stops(candidates, route_miles, max_range_miles, mpg, reserve_miles)
         raise InfeasibleRoute("No feasible fuel plan for this route.", at_mile=0.0)
 
+    # Forward pass: follow the optimal choices from the start.
     plan: FuelPlan[T] = FuelPlan()
     for i in range(n):
-        g = choice[i][fuel]
-        if g > fuel:
-            gallons = (g - fuel) * q / mpg
-            c = stations[i]
-            plan.purchases.append(Purchase(c.ref, c.mile, c.price, gallons, gallons * c.price, fuel * q / mpg))
+        a, p = after[i], unit_price[i]
+        if fuel < cap:
+            leave = unit_price[i] * levels[fuel + 1:] + a[fuel + 1:]
+            g = cap - int(np.argmin(leave[::-1]))  # largest g on ties, as before
+            if stop_costs[i] + leave[g - fuel - 1] - p * fuel < a[fuel] - 1e-12:
+                gallons = (g - fuel) * q / mpg
+                c = stations[i]
+                plan.purchases.append(Purchase(c.ref, c.mile, c.price, gallons, gallons * c.price, fuel * q / mpg))
+                fuel = g
         gap = (pos[i + 1] if i + 1 < n else end) - pos[i]
-        fuel = g - gap
+        fuel -= gap
     return plan
