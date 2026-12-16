@@ -267,8 +267,8 @@
 
   function steps(run) {
     return run.legs.filter((l) => l.miles > 0.5).map((l) => l.kind === "loaded"
-      ? `<li class="ld"><span class="k">${esc(l.load)}</span><span>${esc(city(l.from))} to ${esc(city(l.to))}</span><span class="mi">${n0.format(l.miles)} mi</span></li>`
-      : `<li class="e"><span class="k">empty</span><span>${esc(city(l.from))} to ${esc(city(l.to))}${l.load ? "" : ", home"}</span><span class="mi">${n0.format(l.miles)} mi</span></li>`).join("");
+      ? `<li class="ld"><span class="k">${esc(l.load)}</span><span>${esc(city(l.from))} to ${esc(city(l.to))}</span><span class="mi">${n0.format(l.road_miles ?? l.miles)} mi</span></li>`
+      : `<li class="e"><span class="k">empty</span><span>${esc(city(l.from))} to ${esc(city(l.to))}${l.load ? "" : ", home"}</span><span class="mi">${n0.format(l.road_miles ?? l.miles)} mi</span></li>`).join("");
   }
   function fuelLine(run) {
     const f = run.fuel;
