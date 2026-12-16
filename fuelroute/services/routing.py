@@ -23,6 +23,7 @@ class Route:
     distance_miles: float
     duration_hours: float
     provider: str = "osrm"
+    leg_miles: tuple[float, ...] = ()   # one entry per leg between waypoints
 
 
 class OSRMClient:
@@ -33,8 +34,9 @@ class OSRMClient:
         self.session = requests.Session()
         self.session.headers["User-Agent"] = cfg["USER_AGENT"]
 
-    def route(self, start: LatLng, finish: LatLng) -> Route:
-        coords = f"{start[1]:.6f},{start[0]:.6f};{finish[1]:.6f},{finish[0]:.6f}"
+    def route(self, start: LatLng, finish: LatLng, via: tuple[LatLng, ...] = ()) -> Route:
+        """One call, through any waypoints in order (a truck's chained loads)."""
+        coords = ";".join(f"{lng:.6f},{lat:.6f}" for lat, lng in (start, *via, finish))
         url = f"{self.base_url}/route/v1/driving/{coords}"
         params = {"overview": "full", "geometries": "geojson", "alternatives": "false", "steps": "false"}
         try:
@@ -53,6 +55,7 @@ class OSRMClient:
             points=points,
             distance_miles=best["distance"] / METERS_PER_MILE,
             duration_hours=best["duration"] / 3600.0,
+            leg_miles=tuple(leg["distance"] / METERS_PER_MILE for leg in best.get("legs", [])),
         )
 
 

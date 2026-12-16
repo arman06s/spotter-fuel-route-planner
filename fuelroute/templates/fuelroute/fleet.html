@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="description" content="Give each waiting load to the truck with the fewest empty miles.">
+  <meta name="description" content="Chain waiting loads into truck runs with the fewest empty miles, with fuel planned on each road route.">
   <title>Fleet dispatch · Fuel Route Planner</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23006b47'/%3E%3Cpath d='M9 23c4-1 3-7 7-8s3-6 7-6' stroke='%23fff' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -66,12 +66,31 @@
     .keys { display: flex; gap: var(--s3); flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-top: var(--s2); }
     .keys i { display: inline-block; width: 16px; height: 0; border-top: 2px solid; vertical-align: middle; margin-right: 4px; }
     .keys .k1 { border-color: var(--route); } .keys .k2 { border-color: var(--muted); border-top-style: dashed; }
+    .limits { display: flex; flex-direction: column; gap: var(--s2); }
+    .runs { list-style: none; margin: var(--s2) 0 0; padding: 0; display: flex; flex-direction: column; }
+    .runs > li { padding: var(--s2) 0; border-top: 1px solid var(--line); cursor: pointer; }
+    .runs > li:first-child { border-top: 0; }
+    .runs > li.hot { background: var(--sunken); margin: 0 calc(var(--s5) * -1); padding-left: var(--s5); padding-right: var(--s5); }
+    .runs .top { display: flex; align-items: baseline; gap: var(--s2); }
+    .runs .sw { width: 10px; height: 10px; border-radius: 3px; flex: none; align-self: center; }
+    .runs .who { font: 600 13px var(--mono); }
+    .runs .when { font-size: 12px; color: var(--muted); }
+    .runs .util { margin-left: auto; font: 500 12px var(--mono); color: var(--muted); white-space: nowrap; }
+    .steps { list-style: none; margin: 4px 0 0; padding: 0; font-size: 13px; }
+    .steps li { display: grid; grid-template-columns: 44px 1fr auto; gap: var(--s2); padding: 1px 0; }
+    .steps .k { font: 600 11px var(--mono); padding-top: 2px; }
+    .steps .e { color: var(--muted); } .steps .e .k { font-weight: 500; }
+    .steps .mi { font: 500 12px var(--mono); color: var(--muted); }
+    .fuelline { font-size: 12px; color: var(--muted); margin: 4px 0 0; }
+    .fuelline b { color: var(--text); font-weight: 600; }
+    .fs .core { width: 10px; height: 10px; transform: rotate(45deg); background: var(--fuel); border: 2px solid var(--surface); box-shadow: var(--shadow); }
+    .meta { font-size: 12px; color: var(--muted); margin-top: var(--s3); }
   </style>
 </head>
 <body>
 <div id="map" aria-label="Fleet map"></div>
 <div class="map-progress" id="map-progress" hidden><span></span></div>
-<div class="truck-loader" id="truck-loader" hidden role="status"><div class="road">{% include "fuelroute/partials/truck.html" %}</div><p>Matching trucks to loads</p></div>
+<div class="truck-loader" id="truck-loader" hidden role="status"><div class="road">{% include "fuelroute/partials/truck.html" %}</div><p>Planning truck runs</p></div>
 <template id="truck-tpl">{% include "fuelroute/partials/truck.html" %}</template>
 
 <aside class="panel" id="panel">
@@ -80,7 +99,7 @@
     <div class="logo" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 19c4-1 2.5-6 7-7s3-6 7-7"/></svg></div>
     <div class="brand-text">
       <h1>Fleet dispatch</h1>
-      <p>Each load to the truck with the fewest empty miles</p>
+      <p>Chain loads into runs with the fewest empty miles</p>
     </div>
     <button class="icon-btn" id="theme-toggle" type="button" title="Switch light / dark" aria-label="Switch light or dark theme">
       <svg class="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
@@ -104,9 +123,15 @@
       </div>
       <button type="button" class="add" data-add="load">Add load</button>
     </div>
-    <label class="reach"><span>Farthest a truck may drive empty to a pickup</span><output id="reach-v"></output>
-      <input type="range" id="reach" min="100" max="1500" step="50" value="600"></label>
-    <button class="primary" id="go" type="submit"><span class="spinner" aria-hidden="true"></span><span class="label">Assign trucks</span></button>
+    <div class="limits">
+      <label class="reach"><span>Farthest empty drive to a pickup</span><output data-for="reach"></output>
+        <input type="range" id="reach" min="100" max="1500" step="50" value="400" data-unit="mi"></label>
+      <label class="reach"><span>Driver back home within</span><output data-for="days"></output>
+        <input type="range" id="days" min="1" max="10" step="0.5" value="4" data-unit="days"></label>
+      <label class="reach"><span>Most loads in one run</span><output data-for="per"></output>
+        <input type="range" id="per" min="1" max="6" step="1" value="4" data-unit="loads"></label>
+    </div>
+    <button class="primary" id="go" type="submit"><span class="spinner" aria-hidden="true"></span><span class="label">Plan runs</span></button>
   </form>
 
   <section id="results" aria-live="polite"></section>
@@ -125,8 +150,11 @@
   const $ = (s, el = document) => el.querySelector(s);
   const n0 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
   const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
+  const money2 = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2 });
   const pct = (v) => `${Math.round(v * 100)}%`;
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const city = (s) => String(s ?? "").split(",")[0];
+  const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
   $("#theme-toggle").addEventListener("click", () => {
     const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
@@ -138,18 +166,20 @@
     setTimeout(() => t.remove(), 4500);
   }
 
-  // A board where order-of-arrival dispatch and "nearest truck first" both lose
-  // empty miles, and one truck (T3, done in Dallas, based in Atlanta) has a backhaul.
+  // A regional carrier's morning board: four trucks, each due home, and ten
+  // loads listed in the order the brokers sent them. Several loads end near
+  // another load's pickup, and some head back toward a truck's base.
   const SAMPLE = {
     trucks: [
-      { id: "T1", at: "Nashville, TN", home: "" }, { id: "T2", at: "Memphis, TN", home: "" },
-      { id: "T3", at: "Dallas, TX", home: "Atlanta, GA" }, { id: "T4", at: "Chicago, IL", home: "Chicago, IL" },
-      { id: "T5", at: "Atlanta, GA", home: "Atlanta, GA" },
+      { id: "T1", at: "Macon, GA", home: "Atlanta, GA" }, { id: "T2", at: "Nashville, TN", home: "Nashville, TN" },
+      { id: "T3", at: "Waco, TX", home: "Dallas, TX" }, { id: "T4", at: "Memphis, TN", home: "Memphis, TN" },
     ],
     loads: [
-      { id: "L1", pickup: "Camden, TN", dropoff: "Little Rock, AR" }, { id: "L2", pickup: "Knoxville, TN", dropoff: "Louisville, KY" },
-      { id: "L3", pickup: "Fort Worth, TX", dropoff: "Birmingham, AL" }, { id: "L4", pickup: "Milwaukee, WI", dropoff: "Indianapolis, IN" },
-      { id: "L5", pickup: "Atlanta, GA", dropoff: "Charlotte, NC" },
+      { id: "L1", pickup: "Atlanta, GA", dropoff: "Jacksonville, FL" }, { id: "L2", pickup: "Nashville, TN", dropoff: "Birmingham, AL" },
+      { id: "L3", pickup: "Dallas, TX", dropoff: "Houston, TX" }, { id: "L4", pickup: "Memphis, TN", dropoff: "Little Rock, AR" },
+      { id: "L5", pickup: "Birmingham, AL", dropoff: "Atlanta, GA" }, { id: "L6", pickup: "Savannah, GA", dropoff: "Atlanta, GA" },
+      { id: "L7", pickup: "Houston, TX", dropoff: "Dallas, TX" }, { id: "L8", pickup: "Little Rock, AR", dropoff: "Jackson, MS" },
+      { id: "L9", pickup: "Chattanooga, TN", dropoff: "Nashville, TN" }, { id: "L10", pickup: "Jackson, MS", dropoff: "Memphis, TN" },
     ],
   };
   function row(kind, v) {
@@ -163,110 +193,138 @@
   document.querySelectorAll("[data-add]").forEach((b) => b.addEventListener("click", () => {
     const kind = b.dataset.add, n = document.querySelectorAll(kind === "truck" ? "#trucks .row:not(.head)" : "#loads .row:not(.head)").length + 1;
     row(kind, { id: (kind === "truck" ? "T" : "L") + n }); }));
-  const reach = $("#reach"); const syncReach = () => ($("#reach-v").textContent = `${n0.format(reach.value)} mi`);
-  reach.addEventListener("input", syncReach); syncReach();
+  document.querySelectorAll(".limits input").forEach((inp) => {
+    const out = document.querySelector(`output[data-for="${inp.id}"]`);
+    const sync = () => (out.textContent = `${inp.id === "reach" ? n0.format(inp.value) : inp.value} ${inp.dataset.unit}`);
+    inp.addEventListener("input", sync); sync();
+  });
 
   const read = (sel, keys) => [...document.querySelectorAll(`${sel} .row:not(.head)`)].map((r) => {
     const o = { id: r.querySelector(".id").value.trim() }; keys.forEach((k) => (o[k] = r.querySelector(`[data-k="${k}"]`).value.trim())); return o;
   }).filter((o) => keys.some((k) => o[k]));
 
   /* Map */
-  const map = L.map("map", { zoomControl: false, zoomSnap: 0.25 }).setView([37.5, -90], 5);
+  const map = L.map("map", { zoomControl: false, zoomSnap: 0.25 }).setView([34, -88], 5);
   L.control.zoom({ position: "topright" }).addTo(map);
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, referrerPolicy: "strict-origin-when-cross-origin",
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(map);
   const layer = L.layerGroup().addTo(map);
-  const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
   const icon = (cls, html = "") => L.divIcon({ className: cls, html: `<div class="core">${html}</div>`, iconSize: [20, 20], iconAnchor: [10, 10] });
+  // One colour per truck run; checked for contrast on both map themes.
+  const PALETTE = ["#1f9d6b", "#2f7fd8", "#d9822b", "#c2417a", "#7f8f12", "#11a0b0", "#8a63d2", "#b5523b"];
+  const colour = (i) => PALETTE[i % PALETTE.length];
+  const pad = () => ({ padding: [50, 50], paddingTopLeft: [matchMedia("(max-width: 820px)").matches ? 20 : 440, 50] });
   let last = null, anim = 0, groups = [];
 
-  function curve(a, b) { // gentle arc so legs that share a city stay readable
-    const mid = [(a[0] + b[0]) / 2 + (b[1] - a[1]) * 0.08, (a[1] + b[1]) / 2 - (b[0] - a[0]) * 0.08], pts = [];
-    for (let i = 0; i <= 24; i++) { const t = i / 24, u = 1 - t; pts.push([u * u * a[0] + 2 * u * t * mid[0] + t * t * b[0], u * u * a[1] + 2 * u * t * mid[1] + t * t * b[1]]); }
-    return pts;
-  }
   function draw(d) {
     cancelAnimationFrame(anim); layer.clearLayers(); groups = [];
-    const route = css("--route"), muted = css("--muted"), bounds = [];
-    const legs = [];
-    d.assignments.forEach((a, i) => {
-      const p = a.points, g = L.layerGroup().addTo(layer); groups.push(g);
-      const empty1 = curve(p.truck, p.pickup), loaded = curve(p.pickup, p.dropoff);
-      if (a.empty_to_pickup_miles > 1) L.polyline(empty1, { color: muted, weight: 2, dashArray: "5 6", opacity: .9 }).addTo(g);
-      L.polyline(loaded, { color: route, weight: 4, opacity: .95 }).addTo(g);
-      if (p.home && a.empty_back_home_miles > 1) L.polyline(curve(p.dropoff, p.home), { color: muted, weight: 1.5, dashArray: "2 6", opacity: .7 }).addTo(g);
-      L.marker(p.pickup, { icon: icon("pk") }).bindTooltip(`Pickup ${esc(a.load)}: ${esc(a.pickup)}`).addTo(g);
-      L.marker(p.dropoff, { icon: icon("dp") }).bindTooltip(`Drop-off ${esc(a.load)}: ${esc(a.dropoff)}`).addTo(g);
-      if (p.home) L.marker(p.home, { icon: icon("hm") }).bindTooltip(`${esc(a.truck)} home: ${esc(a.home)}`).addTo(g);
-      L.marker(p.truck, { icon: L.divIcon({ className: "tk", html: `<div class="core">${esc(a.truck)}</div>`, iconSize: [30, 18], iconAnchor: [15, 22] }), zIndexOffset: 500 }).addTo(g);
-      bounds.push(p.truck, p.pickup, p.dropoff); if (p.home) bounds.push(p.home);
-      legs.push([...empty1, ...loaded]);
+    const bounds = [], paths = [];
+    d.runs.forEach((run, i) => {
+      const c = colour(i), g = L.featureGroup().addTo(layer); groups.push(g);
+      const whole = [];
+      run.legs.forEach((leg) => {
+        const pts = leg.path;
+        if (leg.miles > 0.5) {
+          L.polyline(pts, leg.kind === "loaded" ? { color: c, weight: 4.5, opacity: .95 } : { color: c, weight: 2.5, opacity: .75, dashArray: "4 7" })
+            .bindTooltip(`${esc(run.truck)} ${leg.kind === "loaded" ? `carrying ${esc(leg.load)}` : "empty"}: ${esc(city(leg.from))} to ${esc(city(leg.to))}, ${n0.format(leg.miles)} mi`, { sticky: true }).addTo(g);
+        }
+        whole.push(...pts);
+      });
+      run.stops.forEach((s) => {
+        if (s.kind === "pickup") L.marker(s.point, { icon: icon("pk") }).bindTooltip(`${esc(s.load)} pickup: ${esc(s.label)}`).addTo(g);
+        if (s.kind === "dropoff") L.marker(s.point, { icon: icon("dp") }).bindTooltip(`${esc(s.load)} drop-off: ${esc(s.label)}`).addTo(g);
+        if (s.kind === "home") L.marker(s.point, { icon: icon("hm") }).bindTooltip(`${esc(run.truck)} home: ${esc(s.label)}`).addTo(g);
+        bounds.push(s.point);
+      });
+      (run.fuel?.stops || []).forEach((f) => L.marker(f.point, { icon: icon("fs") })
+        .bindTooltip(`${esc(run.truck)} fuel: ${esc(f.name)}, ${esc(f.city)} ${esc(f.state)}, ${n0.format(f.gallons)} gal at $${f.price_per_gallon.toFixed(3)}`).addTo(g));
+      L.marker(run.stops[0].point, { icon: L.divIcon({ className: "tk", html: `<div class="core" style="background:${c}">${esc(run.truck)}</div>`, iconSize: [30, 18], iconAnchor: [15, 22] }), zIndexOffset: 500 }).addTo(g);
+      paths.push(whole);
     });
     d.idle_trucks.forEach((t) => {
       L.marker(t.points.truck, { icon: L.divIcon({ className: "tk", html: `<div class="core" style="opacity:.55">${esc(t.truck)}</div>`, iconSize: [30, 18], iconAnchor: [15, 22] }) })
-        .bindTooltip(`${esc(t.truck)} has no load`).addTo(layer);
+        .bindTooltip(`${esc(t.truck)} has no run`).addTo(layer);
       bounds.push(t.points.truck);
     });
-    if (bounds.length) map.fitBounds(bounds, { padding: [50, 50], paddingTopLeft: [matchMedia("(max-width: 820px)").matches ? 20 : 420, 50] });
-    // Drive a truck along each assignment: empty leg to the pickup, then loaded.
+    if (bounds.length) map.fitBounds(bounds, pad());
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const trucks = legs.map((pts) => ({ pts, m: L.marker(pts[0], { icon: L.divIcon({ className: "truck-marker", html: $("#truck-tpl").innerHTML, iconSize: [40, 20], iconAnchor: [20, 16] }), interactive: false, zIndexOffset: 1000 }).addTo(layer) }));
-    const t0 = performance.now(), ms = 6000;
+    // Drive every truck along its whole run at once, at a speed that keeps the
+    // relative lengths honest.
+    const longest = Math.max(1, ...paths.map((p) => p.length));
+    const movers = paths.filter((p) => p.length > 1).map((pts) => ({ pts, m: L.marker(pts[0], { icon: L.divIcon({ className: "truck-marker", html: $("#truck-tpl").innerHTML, iconSize: [40, 20], iconAnchor: [20, 16] }), interactive: false, zIndexOffset: 1000 }).addTo(layer) }));
+    const t0 = performance.now(), ms = 9000;
     const step = (t) => {
       const k = Math.min(1, (t - t0) / ms);
-      trucks.forEach(({ pts, m }) => {
-        const f = k * (pts.length - 1), i = Math.min(pts.length - 2, Math.floor(f)), r = f - i, a = pts[i], b = pts[i + 1];
+      movers.forEach(({ pts, m }) => {
+        const f = Math.min(pts.length - 1, k * (longest - 1)), i = Math.min(pts.length - 2, Math.floor(f)), r = Math.min(1, f - i), a = pts[i], b = pts[i + 1];
         m.setLatLng([a[0] + (b[0] - a[0]) * r, a[1] + (b[1] - a[1]) * r]);
         if (Math.abs(b[1] - a[1]) > 1e-4) m.getElement()?.classList.toggle("west", b[1] < a[1]);
       });
-      if (k < 1) anim = requestAnimationFrame(step); else setTimeout(() => trucks.forEach(({ m }) => m.remove()), 800);
+      if (k < 1) anim = requestAnimationFrame(step); else setTimeout(() => movers.forEach(({ m }) => m.remove()), 900);
     };
     anim = requestAnimationFrame(step);
   }
 
+  function steps(run) {
+    return run.legs.filter((l) => l.miles > 0.5).map((l) => l.kind === "loaded"
+      ? `<li class="ld"><span class="k">${esc(l.load)}</span><span>${esc(city(l.from))} to ${esc(city(l.to))}</span><span class="mi">${n0.format(l.miles)} mi</span></li>`
+      : `<li class="e"><span class="k">empty</span><span>${esc(city(l.from))} to ${esc(city(l.to))}${l.load ? "" : ", home"}</span><span class="mi">${n0.format(l.miles)} mi</span></li>`).join("");
+  }
+  function fuelLine(run) {
+    const f = run.fuel;
+    if (!f) return "";
+    if (f.error) return `<p class="fuelline">No road route: ${esc(f.error)}</p>`;
+    if (!f.stops.length) return `<p class="fuelline">No fuel stop needed; the starting tank covers the run.</p>`;
+    const cheapest = f.stops.reduce((a, b) => (a.gallons > b.gallons ? a : b));
+    return `<p class="fuelline"><b>${money2.format(f.fuel_cost)}</b> of diesel at ${plural(f.stops.length, "stop")}, the biggest at ${esc(cheapest.name.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase()))}, ${esc(cheapest.city)} ${esc(cheapest.state)} for $${cheapest.price_per_gallon.toFixed(3)}/gal</p>`;
+  }
+
   function render(d) {
     last = d;
-    const c = d.comparison, o = c.optimized, f = c.first_come_first_served, s = d.summary;
-    const rows = [["Optimized", o, true], ["Nearest truck first", c.nearest_truck], ["In order received", f]];
+    const c = d.comparison, o = c.optimized, h = c.nearest_truck_by_hand, one = c.one_load_per_truck, s = d.summary, a = d.assumptions;
+    const rows = [["Chained, optimized", o, true], ["Nearest truck, by hand", h], ["One load per truck", one]];
+    const fuel = s.fuel_bought_cost != null
+      ? `<div><dt>Fuel bought</dt><dd>${money.format(s.fuel_bought_cost)} <small>${n0.format(s.fuel_bought_gallons)} gal, ${money.format(s.fuel_saved_vs_median_price)} under the median price</small></dd></div>` : "";
+    const headline = s.empty_miles_saved_vs_by_hand >= 1
+      ? `<div class="total num">${n0.format(s.empty_miles_saved_vs_by_hand)} empty mi saved</div>
+         <div class="sub">${money.format(s.fuel_saved_vs_by_hand)} of diesel at $${a.diesel_price_per_gallon.toFixed(2)}/gal, versus giving each load to the nearest truck in the order it came in${s.extra_loads_vs_by_hand > 0 ? `, and ${plural(s.extra_loads_vs_by_hand, "more load")} moved` : ""}</div>`
+      : `<div class="total num">${n0.format(o.empty_miles)} empty mi</div><div class="sub">The by-hand plan does as well on this board.</div>`;
     $("#results").innerHTML = `
       <section class="summary reveal">
-        <div class="lane">${d.assignments.length} of ${d.assignments.length + d.unserved_loads.length} loads assigned</div>
-        <div class="total num">${n0.format(s.empty_miles_saved_vs_first_come)} empty mi saved</div>
-        <div class="sub">${money.format(s.fuel_saved_vs_first_come)} of diesel at $${d.assumptions.diesel_price_per_gallon.toFixed(2)}/gal, versus dispatching loads in the order they came in</div>
+        <div class="lane">${s.loads_served} of ${s.loads_total} loads on ${plural(s.trucks_used, "truck")}</div>
+        ${headline}
         <dl class="facts">
-          <div><dt>Utilization</dt><dd>${pct(o.utilization)} <small>loaded share of miles, was ${pct(f.utilization)}</small></dd></div>
-          <div><dt>Empty miles</dt><dd>${n0.format(o.empty_miles)} <small>${pct(o.empty_share)} of all miles</small></dd></div>
+          <div><dt>Utilization</dt><dd>${pct(o.utilization)} <small>loaded share of miles, ${pct(h.utilization)} by hand</small></dd></div>
+          ${fuel}
         </dl>
-        <table class="cmp"><thead><tr><th>Dispatch rule</th><th>Empty mi</th><th>Utilization</th><th>Empty fuel</th></tr></thead>
-          <tbody>${rows.map(([n, r, b]) => `<tr class="${b ? "best" : ""}"><td>${n}</td><td>${n0.format(r.empty_miles)}</td><td>${pct(r.utilization)}</td><td>${money.format(r.empty_fuel_cost)}</td></tr>`).join("")}</tbody></table>
+        <table class="cmp"><thead><tr><th>Plan</th><th>Loads</th><th>Empty mi</th><th>Utilization</th></tr></thead>
+          <tbody>${rows.map(([n, r, b]) => `<tr class="${b ? "best" : ""}"><td>${n}</td><td>${r.loads_served}</td><td>${n0.format(r.empty_miles)}</td><td>${pct(r.utilization)}</td></tr>`).join("")}</tbody></table>
       </section>
       <section class="reveal" style="animation-delay:.05s">
-        <div class="sec-title"><h2>Assignments</h2></div>
-        <div class="keys"><span><i class="k1"></i>Loaded</span><span><i class="k2"></i>Empty</span></div>
-        <ol class="asg">${d.assignments.map((a, i) => {
-          const e = a.empty_to_pickup_miles + a.empty_back_home_miles, tot = e + a.loaded_miles || 1;
-          const plan = `/api/route/map?${new URLSearchParams({ start: a.pickup, finish: a.dropoff })}`;
-          return `<li data-i="${i}"><div class="top"><span class="who">${esc(a.truck)} → ${esc(a.load)}</span><span class="util">${pct(a.utilization)} loaded</span></div>
-            <div class="legs"><span class="e">${esc(a.truck_at)}, ${n0.format(a.empty_to_pickup_miles)} mi empty to</span> <b>${esc(a.pickup)}</b>, ${n0.format(a.loaded_miles)} mi loaded to <b>${esc(a.dropoff)}</b>${a.home ? `<span class="e">, ${n0.format(a.empty_back_home_miles)} mi home</span>` : ""}</div>
-            <div class="bar"><i class="em" style="width:${a.empty_to_pickup_miles / tot * 100}%"></i><i class="ld" style="width:${a.loaded_miles / tot * 100}%"></i><i class="em" style="width:${a.empty_back_home_miles / tot * 100}%"></i></div>
-            <a href="${plan}">Fuel plan for this load</a></li>`; }).join("")}</ol>
-        ${d.idle_trucks.length ? `<p class="muted-list">No load: ${d.idle_trucks.map((t) => `${esc(t.truck)} (${esc(t.at)})`).join(", ")}</p>` : ""}
-        ${d.unserved_loads.length ? `<p class="muted-list">Not assigned: ${d.unserved_loads.map((l) => `${esc(l.load)} ${esc(l.pickup)}`).join(", ")}. ${esc(d.unserved_loads[0].reason)}</p>` : ""}
-        <p class="meta">${esc(d.assumptions.distances)} · ${d.meta.external_api_calls} external call${d.meta.external_api_calls === 1 ? "" : "s"}</p>
+        <div class="sec-title"><h2>Truck runs</h2></div>
+        <div class="keys"><span><i class="k1"></i>Loaded</span><span><i class="k2"></i>Empty</span><span>◆ Fuel stop</span></div>
+        <ol class="runs">${d.runs.map((run, i) => `
+          <li data-i="${i}"><div class="top"><span class="sw" style="background:${colour(i)}"></span><span class="who">${esc(run.truck)}</span>
+            <span class="when">${plural(run.loads.length, "load")}, ${run.home ? `home by day ${run.back_by_day}` : `done by day ${run.back_by_day}`}</span><span class="util">${pct(run.utilization)} loaded</span></div>
+            <ol class="steps">${steps(run)}</ol>${fuelLine(run)}</li>`).join("")}</ol>
+        ${d.idle_trucks.length ? `<p class="muted-list">No run: ${d.idle_trucks.map((t) => `${esc(t.truck)} (${esc(city(t.at))})`).join(", ")}</p>` : ""}
+        ${d.unserved_loads.length ? `<p class="muted-list">Not planned: ${d.unserved_loads.map((l) => `${esc(l.load)} ${esc(city(l.pickup))}`).join(", ")}. ${esc(d.unserved_loads[0].reason)}</p>` : ""}
+        <p class="meta">Road miles from OSRM, ${a.average_speed_mph} mph average, ${a.hours_at_each_pickup_and_dropoff} h at each pickup and drop-off, US driving-hours rest · ${d.meta.external_api_calls} external call${d.meta.external_api_calls === 1 ? "" : "s"}</p>
       </section>`;
-    document.querySelectorAll(".asg li").forEach((li) => li.addEventListener("click", (ev) => {
-      if (ev.target.closest("a")) return;
-      const p = d.assignments[+li.dataset.i].points;
-      document.querySelectorAll(".asg li").forEach((x) => x.classList.toggle("hot", x === li));
-      map.flyToBounds([p.truck, p.pickup, p.dropoff, ...(p.home ? [p.home] : [])], { padding: [60, 60], paddingTopLeft: [matchMedia("(max-width: 820px)").matches ? 20 : 440, 60], duration: .6 });
+    document.querySelectorAll(".runs > li").forEach((li) => li.addEventListener("click", () => {
+      const i = +li.dataset.i, on = !li.classList.contains("hot");
+      document.querySelectorAll(".runs > li").forEach((x) => x.classList.toggle("hot", on && x === li));
+      groups.forEach((g, j) => g.eachLayer((l) => l.setStyle ? l.setStyle({ opacity: !on || j === i ? (l.options.dashArray ? .75 : .95) : .12 }) : l.setOpacity?.(!on || j === i ? 1 : .25)));
+      map.flyToBounds(on ? groups[i].getBounds() : L.featureGroup(groups).getBounds(), { ...pad(), duration: .6 });
     }));
   }
 
   $("#board").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const body = { trucks: read("#trucks", ["at", "home"]), loads: read("#loads", ["pickup", "dropoff"]), max_empty_miles: +reach.value };
+    const body = { trucks: read("#trucks", ["at", "home"]), loads: read("#loads", ["pickup", "dropoff"]),
+      max_empty_miles: +$("#reach").value, max_days: +$("#days").value, max_loads_per_truck: +$("#per").value };
     if (!body.trucks.length || !body.loads.length) return toast("Add at least one truck and one load.");
-    const go = $("#go"); go.classList.add("loading"); go.querySelector(".label").textContent = "Assigning…";
+    const go = $("#go"); go.classList.add("loading"); go.querySelector(".label").textContent = "Planning…";
     $("#map-progress").hidden = false; $("#truck-loader").hidden = false;
     try {
       const resp = await fetch("/api/dispatch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -274,10 +332,10 @@
       if (!resp.ok) throw new Error(d.error?.message || `Request failed (${resp.status})`);
       draw(d); render(d);
     } catch (err) {
-      last = null; layer.clearLayers();
-      $("#results").innerHTML = `<div class="notice reveal"><b>Couldn't assign the trucks.</b><p>${esc(err.message)}</p></div>`;
+      last = null; cancelAnimationFrame(anim); layer.clearLayers();
+      $("#results").innerHTML = `<div class="notice reveal"><b>Couldn't plan the runs.</b><p>${esc(err.message)}</p></div>`;
     } finally {
-      go.classList.remove("loading"); go.querySelector(".label").textContent = "Assign trucks";
+      go.classList.remove("loading"); go.querySelector(".label").textContent = "Plan runs";
       $("#map-progress").hidden = true; $("#truck-loader").hidden = true;
     }
   });

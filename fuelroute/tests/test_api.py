@@ -27,7 +27,7 @@ class FakeClient:
     def __init__(self, route=None, error=None):
         self._route, self._error = route, error
 
-    def route(self, start, finish):
+    def route(self, start, finish, via=()):
         FakeClient.calls += 1
         if self._error:
             raise self._error
@@ -233,73 +233,163 @@ class PlannerUiAndOptionsTests(SimpleTestCase):
         self.assertContains(resp, 'id="defaults-data"')
 
 
+class LineRouter:
+    """Offline router: straight lines between the waypoints, 1.2x longer, with
+    per-leg distances the way OSRM reports them."""
+
+    def __init__(self, fail=False):
+        self.fail, self.calls = fail, []
+
+    def table(self, pts):
+        raise RoutingError("offline")
+
+    def route(self, start, finish, via=()):
+        from fuelroute.services.geo import haversine_miles
+        self.calls.append((start, tuple(via), finish))
+        if self.fail:
+            raise RoutingError("router down")
+        wps, pts, legs = [start, *via, finish], [], []
+        for a, b in zip(wps, wps[1:]):
+            n = max(2, int(haversine_miles(a, b)))
+            seg = [(a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n) for i in range(n + 1)]
+            pts += seg if not pts else seg[1:]
+            legs.append(haversine_miles(a, b) * 1.2)
+        return Route(points=pts, distance_miles=sum(legs), duration_hours=sum(legs) / 55, leg_miles=tuple(legs))
+
+
 class DispatchTests(SimpleTestCase):
-    """Fleet dispatch. The routing table is unavailable here, so distances fall
-    back to straight-line miles x 1.2 and the tests run offline."""
+    """Fleet dispatch, offline: the distance table falls back to straight-line
+    miles x 1.2, and each run's road route comes from LineRouter."""
 
     def setUp(self):
         cache.clear()
-        client = mock.Mock()
-        client.table.side_effect = RoutingError("offline")
-        patcher = mock.patch("fuelroute.services.dispatch.get_routing_client", return_value=client)
-        self.addCleanup(patcher.stop)
-        patcher.start()
+        self.router = LineRouter()
+        for target in ("fuelroute.services.dispatch.get_routing_client", "fuelroute.services.planner.get_routing_client"):
+            patcher = mock.patch(target, return_value=self.router)
+            self.addCleanup(patcher.stop)
+            patcher.start()
 
     def post(self, body):
         return self.client.post("/api/dispatch", body, content_type="application/json")
 
-    BOARD = {
-        "trucks": [{"id": "T1", "at": "Nashville, TN"}, {"id": "T2", "at": "Memphis, TN"},
-                   {"id": "T3", "at": "Dallas, TX", "home": "Atlanta, GA"}],
-        "loads": [{"id": "L1", "pickup": "Camden, TN", "dropoff": "Little Rock, AR"},
-                  {"id": "L2", "pickup": "Knoxville, TN", "dropoff": "Louisville, KY"},
-                  {"id": "L3", "pickup": "Fort Worth, TX", "dropoff": "Birmingham, AL"}],
+    def runs(self, body):
+        return {r["truck"]: r["loads"] for r in body["runs"]}
+
+    REGION = {
+        "trucks": [{"id": "T1", "at": "Atlanta, GA", "home": "Atlanta, GA"},
+                   {"id": "T2", "at": "Nashville, TN", "home": "Nashville, TN"},
+                   {"id": "T3", "at": "Dallas, TX", "home": "Dallas, TX"},
+                   {"id": "T4", "at": "Memphis, TN", "home": "Memphis, TN"}],
+        "loads": [{"id": "L1", "pickup": "Atlanta, GA", "dropoff": "Jacksonville, FL"},
+                  {"id": "L2", "pickup": "Nashville, TN", "dropoff": "Birmingham, AL"},
+                  {"id": "L3", "pickup": "Dallas, TX", "dropoff": "Houston, TX"},
+                  {"id": "L4", "pickup": "Memphis, TN", "dropoff": "Little Rock, AR"},
+                  {"id": "L5", "pickup": "Birmingham, AL", "dropoff": "Atlanta, GA"},
+                  {"id": "L6", "pickup": "Savannah, GA", "dropoff": "Atlanta, GA"},
+                  {"id": "L7", "pickup": "Houston, TX", "dropoff": "Dallas, TX"},
+                  {"id": "L8", "pickup": "Little Rock, AR", "dropoff": "Jackson, MS"},
+                  {"id": "L9", "pickup": "Chattanooga, TN", "dropoff": "Nashville, TN"},
+                  {"id": "L10", "pickup": "Jackson, MS", "dropoff": "Memphis, TN"}],
+        "plan_fuel": False,
     }
 
-    def test_beats_nearest_truck_first(self):
-        resp = self.post(self.BOARD)
+    def test_chains_loads_and_beats_both_baselines(self):
+        resp = self.post(self.REGION)
         self.assertEqual(resp.status_code, 200, resp.content)
         body = resp.json()
-        got = {a["load"]: a["truck"] for a in body["assignments"]}
-        # Nearest-first sends T1 to Camden and then T2 all the way to Knoxville.
-        self.assertEqual(got, {"L1": "T2", "L2": "T1", "L3": "T3"})
-        c = body["comparison"]
-        self.assertLess(c["optimized"]["empty_miles"], c["nearest_truck"]["empty_miles"])
-        self.assertGreater(c["optimized"]["utilization"], c["nearest_truck"]["utilization"])
+        c, s = body["comparison"], body["summary"]
+        self.assertEqual(s["loads_served"], 10)
+        self.assertTrue(any(len(r["loads"]) >= 3 for r in body["runs"]))
+        self.assertLess(c["optimized"]["empty_miles"], c["nearest_truck_by_hand"]["empty_miles"])
+        self.assertLess(c["one_load_per_truck"]["loads_served"], 10)  # four trucks, ten loads
+        self.assertGreater(c["optimized"]["utilization"], c["nearest_truck_by_hand"]["utilization"])
+        self.assertAlmostEqual(s["empty_miles_saved_vs_by_hand"],
+                               c["nearest_truck_by_hand"]["empty_miles"] - c["optimized"]["empty_miles"], delta=0.2)
         self.assertIn("straight-line", body["assumptions"]["distances"])
 
-    def test_backhaul_counts_the_drive_home(self):
-        body = self.post(self.BOARD).json()
-        t3 = next(a for a in body["assignments"] if a["truck"] == "T3")
-        self.assertGreater(t3["empty_back_home_miles"], 0)
-        self.assertLess(t3["empty_back_home_miles"], 200)  # Birmingham is close to Atlanta
+    def test_picks_up_next_load_where_the_last_one_ends(self):
+        body = self.post({"trucks": [{"id": "T1", "at": "Nashville, TN", "home": "Nashville, TN"},
+                                     {"id": "T2", "at": "Dallas, TX", "home": "Dallas, TX"}],
+                          "loads": [{"id": "L1", "pickup": "Nashville, TN", "dropoff": "Memphis, TN"},
+                                    {"id": "L2", "pickup": "Memphis, TN", "dropoff": "Nashville, TN"}],
+                          "plan_fuel": False}).json()
+        # T1 hauls out and brings a backhaul home; T2 stays put.
+        self.assertEqual(self.runs(body), {"T1": ["L1", "L2"]})
+        run = body["runs"][0]
+        self.assertLess(run["empty_miles"], 5)
+        self.assertEqual([st["kind"] for st in run["stops"]], ["start", "pickup", "dropoff", "pickup", "dropoff", "home"])
+        self.assertEqual([lg["kind"] for lg in run["legs"]], ["empty", "loaded", "empty", "loaded", "empty"])
+        self.assertEqual([t["truck"] for t in body["idle_trucks"]], ["T2"])
+
+    def test_respects_loads_per_truck_and_days_out(self):
+        board = dict(self.REGION, max_loads_per_truck=1)
+        body = self.post(board).json()
+        self.assertTrue(all(len(r["loads"]) == 1 for r in body["runs"]))
+        self.assertEqual(body["summary"]["loads_served"], 4)
+        long_haul = {"trucks": [{"id": "T1", "at": "Seattle, WA", "home": "Seattle, WA"}],
+                     "loads": [{"id": "L1", "pickup": "Seattle, WA", "dropoff": "Miami, FL"}],
+                     "max_empty_miles": 100, "max_days": 2, "plan_fuel": False}
+        body = self.post(long_haul).json()
+        self.assertEqual(body["runs"], [])
+        self.assertIn("day", body["unserved_loads"][0]["reason"])
 
     def test_load_out_of_reach_is_reported(self):
-        body = self.post({"trucks": [{"at": "Seattle, WA"}], "loads": [{"pickup": "Miami, FL", "dropoff": "Tampa, FL"}]}).json()
-        self.assertEqual(body["assignments"], [])
+        body = self.post({"trucks": [{"at": "Seattle, WA"}], "loads": [{"pickup": "Miami, FL", "dropoff": "Tampa, FL"}],
+                          "plan_fuel": False}).json()
+        self.assertEqual(body["runs"], [])
         self.assertEqual(len(body["unserved_loads"]), 1)
+        self.assertTrue(body["unserved_loads"][0]["reason"])
+
+    def test_each_run_gets_a_road_route_and_fuel_plan(self):
+        body = self.post({"trucks": [{"id": "T1", "at": "Chicago, IL", "home": "Chicago, IL"}],
+                          "loads": [{"id": "L1", "pickup": "Chicago, IL", "dropoff": "Denver, CO"},
+                                    {"id": "L2", "pickup": "Denver, CO", "dropoff": "Omaha, NE"}],
+                          "max_empty_miles": 800, "max_days": 6}).json()
+        self.assertEqual(self.runs(body), {"T1": ["L1", "L2"]})
+        _, via, _ = self.router.calls[-1]
+        self.assertEqual(len(via), 4)  # pickup and drop-off of each load
+        run = body["runs"][0]
+        self.assertIn("fuel_cost", run["fuel"])
+        self.assertGreaterEqual(len(run["fuel"]["stops"]), 1)
+        self.assertTrue(all("road_miles" in lg and len(lg["path"]) > 2 for lg in run["legs"] if lg["miles"] > 1))
+        self.assertGreater(body["summary"]["fuel_bought_cost"], 0)
+
+    def test_plan_survives_a_routing_failure(self):
+        self.router.fail = True
+        body = self.post({"trucks": [{"at": "Nashville, TN"}], "loads": [{"pickup": "Nashville, TN", "dropoff": "Memphis, TN"}]}).json()
+        self.assertEqual(len(body["runs"]), 1)
+        self.assertIn("error", body["runs"][0]["fuel"])
+        self.assertEqual(len(body["runs"][0]["legs"][1]["path"]), 2)
 
     def test_uses_one_table_call_when_available(self):
         n = 5  # two trucks + three distinct places in the loads
-        client = mock.Mock()
-        client.table.return_value = [[0.0 if i == j else 100.0 for j in range(n)] for i in range(n)]
-        with mock.patch("fuelroute.services.dispatch.get_routing_client", return_value=client):
-            body = self.post({"trucks": [{"at": "Chicago, IL"}, {"at": "Denver, CO"}],
-                              "loads": [{"pickup": "Omaha, NE", "dropoff": "Dallas, TX"},
-                                        {"pickup": "Dallas, TX", "dropoff": "Chicago, IL"}]}).json()
-        self.assertEqual(client.table.call_count, 1)
+        self.router.table = mock.Mock(return_value=[[0.0 if i == j else 100.0 for j in range(n)] for i in range(n)])
+        body = self.post({"trucks": [{"at": "Chicago, IL"}, {"at": "Denver, CO"}],
+                          "loads": [{"pickup": "Omaha, NE", "dropoff": "Dallas, TX"},
+                                    {"pickup": "Dallas, TX", "dropoff": "Chicago, IL"}], "plan_fuel": False}).json()
+        self.assertEqual(self.router.table.call_count, 1)
         self.assertEqual(body["meta"]["external_api_calls"], 1)
         self.assertIn("road miles", body["assumptions"]["distances"])
 
     def test_bad_input(self):
         self.assertEqual(self.post({"trucks": [], "loads": []}).status_code, 400)
         self.assertEqual(self.post({"trucks": "x"}).status_code, 400)
+        self.assertEqual(self.post({"trucks": [{"at": "Dallas, TX"}], "loads": [{"pickup": "Dallas, TX", "dropoff": "Austin, TX"}],
+                                    "max_days": 40}).status_code, 400)
         self.assertEqual(self.post({"trucks": [{"at": "Nowhereville, ZZ"}], "loads": [{"pickup": "Dallas, TX", "dropoff": "Austin, TX"}]}).status_code, 422)
+
+    def test_route_api_takes_stops_in_between(self):
+        resp = self.client.get("/api/route", {"start": "Chicago, IL", "finish": "Denver, CO", "via": "Omaha, NE"})
+        self.assertEqual(resp.status_code, 200, resp.content)
+        body = resp.json()
+        self.assertEqual(len(self.router.calls[-1][1]), 1)
+        self.assertEqual(len(body["route"]["leg_miles"]), 2)
+        self.assertEqual(body["via"][0]["label"].split(",")[0], "Omaha")
 
     def test_fleet_page_renders(self):
         resp = self.client.get("/fleet")
         self.assertEqual(resp.status_code, 200)
-        self.assertContains(resp, "Fleet dispatch")
+        self.assertContains(resp, "Plan runs")
 
 
 class HungarianTests(SimpleTestCase):

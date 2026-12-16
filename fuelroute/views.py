@@ -48,6 +48,19 @@ def _float(data: dict, key: str, default: float, lo: float, hi: float) -> float:
     return value
 
 
+MAX_VIA = 8
+
+
+def _via(data: dict) -> list[str]:
+    """Waypoints in order: a JSON list, or one string separated by '|'."""
+    raw = data.get("via") or []
+    items = raw if isinstance(raw, list) else str(raw).split("|")
+    via = [str(v).strip() for v in items if str(v).strip()]
+    if len(via) > MAX_VIA:
+        raise BadRequest(f"Up to {MAX_VIA} 'via' stops per route.")
+    return via
+
+
 def _parse(request: HttpRequest) -> tuple[str, str, PlanOptions]:
     data = _params(request)
     start = str(data.get("start") or "").strip()
@@ -75,8 +88,9 @@ def _error(status: int, code: str, message: str, **extra) -> JsonResponse:
 def _plan(request: HttpRequest, include_corridor: bool = False) -> tuple[dict | None, JsonResponse | None]:
     try:
         start, finish, opts = _parse(request)
-        include_corridor = include_corridor or _flag(_params(request), "include_corridor")
-        return plan_trip(start, finish, opts, include_corridor=include_corridor), None
+        data = _params(request)
+        include_corridor = include_corridor or _flag(data, "include_corridor")
+        return plan_trip(start, finish, opts, include_corridor=include_corridor, via=_via(data)), None
     except BadRequest as exc:
         return None, _error(400, "bad_request", str(exc))
     except GeocodingError as exc:
@@ -95,7 +109,8 @@ def route(request: HttpRequest) -> JsonResponse:
     if err:
         return err
     result["map_url"] = request.build_absolute_uri(
-        reverse("fuelroute:route-map") + "?" + urlencode({"start": result["start"]["query"], "finish": result["finish"]["query"]})
+        reverse("fuelroute:route-map") + "?" + urlencode({"start": result["start"]["query"], "finish": result["finish"]["query"],
+                   **({"via": "|".join(v["query"] for v in result["via"])} if result["via"] else {})})
     )
     return JsonResponse(result)
 
@@ -138,9 +153,9 @@ def _median_price() -> float:
 @csrf_exempt
 @require_http_methods(["POST"])
 def dispatch(request: HttpRequest) -> JsonResponse:
-    """Give each waiting load to the truck with the fewest empty miles.
+    """Plan each truck's run as a chain of loads with the fewest empty miles.
     JSON body: {"trucks": [{"id", "at", "home"?}], "loads": [{"id", "pickup", "dropoff"}],
-    "max_empty_miles"?: 600, "mpg"?: 10}."""
+    "max_empty_miles"?: 600, "max_days"?: 5, "max_loads_per_truck"?: 4, "plan_fuel"?: true, "mpg"?: 10}."""
     try:
         data = _params(request)
         mpg = _float(data, "mpg", PlanOptions.defaults().mpg, 2, 40)

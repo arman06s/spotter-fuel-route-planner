@@ -50,6 +50,7 @@ memory once per process.
 | `mpg` | no | `10` | fuel economy (brief: 10) |
 | `max_range_miles` | no | `500` | range on a full tank (brief: 500) |
 | `include_corridor` | no | off | `1` adds `corridor_stations`: every station the optimizer considered, for a price layer |
+| `via` | no | | up to 8 stops in between, in order, separated by `\|` (or a JSON list); the route passes through each and `route.leg_miles` gives each leg |
 
 `start` and `finish` also accept a bare city (`Chicago` resolves to the largest
 US city of that name) and `City ST` without a comma, all resolved locally.
@@ -65,31 +66,42 @@ US city of that name) and `City ST` without a comma, all resolved locally.
 
 A fleet's biggest hidden cost is empty ("deadhead") miles: driving to a pickup
 or back home with nothing on board. US fleets typically run 15 to 35% of their
-miles empty. Given the trucks and the loads waiting, this endpoint gives each
-load to the truck that drives the fewest empty miles to serve it:
+miles empty. Given the trucks and the loads waiting, this endpoint builds a run
+for each truck: a chain of loads, each picked up near where the last one was
+dropped, ending back at the truck's home base, with a fuel plan for the whole
+road route.
 
 ```json
-{"trucks": [{"id": "T3", "at": "Dallas, TX", "home": "Atlanta, GA"}, {"id": "T1", "at": "Nashville, TN"}],
- "loads":  [{"id": "L3", "pickup": "Fort Worth, TX", "dropoff": "Birmingham, AL"}],
- "max_empty_miles": 600}
+{"trucks": [{"id": "T1", "at": "Macon, GA", "home": "Atlanta, GA"}, {"id": "T2", "at": "Nashville, TN", "home": "Nashville, TN"}],
+ "loads":  [{"id": "L2", "pickup": "Nashville, TN", "dropoff": "Birmingham, AL"},
+            {"id": "L5", "pickup": "Birmingham, AL", "dropoff": "Atlanta, GA"}],
+ "max_empty_miles": 400, "max_days": 4, "max_loads_per_truck": 4}
 ```
 
-* `at` is where the truck is, or where it will be free: the drop-off of the
-  load it is carrying now. So a truck finishing in Dallas gets the Fort Worth
-  pickup instead of a truck sent empty from Atlanta.
-* `home` is optional. When given, the drive from the drop-off back home counts
-  as empty miles too, so a load that ends near home (a backhaul) wins.
-* The whole board is solved at once with the Hungarian method (minimum-cost
-  assignment, O(n³), a few milliseconds for 40 trucks). Dispatching one load
-  at a time to the nearest free truck is greedy: it can take the one truck
-  that a later load needed. The response compares three rules, optimized,
-  nearest truck first and in order received, on empty miles, utilization
-  (loaded miles over all miles) and the diesel burned on empty miles.
-* Distances come from one OSRM table call for every pair of places. If it
-  fails, straight-line miles × 1.2 are used and the response says so.
+* `at` is where the truck is, or where it will be free. `home` is optional;
+  when given, the run ends there and the drive home counts as empty miles, so
+  a load heading toward home (a backhaul) is preferred.
+* The limits are the ones dispatchers work to: `max_empty_miles` (farthest a
+  truck drives empty to one pickup), `max_days` (driver back home within, using
+  50 mph, 2 hours at each pickup and drop-off and US hours-of-service rest) and
+  `max_loads_per_truck`.
+* This is a small vehicle-routing problem with pickups and deliveries. It is
+  solved with regret insertion (place first the load that loses most by
+  waiting), then local search that moves and swaps loads between runs until
+  nothing improves. It finds the same plans as an exact solver on small boards
+  and runs in about 2 seconds for 25 trucks and 40 loads. The response compares
+  it with two baselines: each load to the nearest truck in the order it came in,
+  and the best one-load-per-truck plan (Hungarian method). It is never worse
+  than either.
+* Distances for planning come from one OSRM table call; if that fails,
+  straight-line miles × 1.2 are used and the response says so. Then each run is
+  routed on real roads through all its stops (one routing call per truck, up to
+  12) and gets its own fuel plan: cheapest stations on that road, gallons,
+  cost and rest breaks. Set `"plan_fuel": false` to skip this step.
 
-`/fleet` is the same thing on a map: loaded legs solid, empty legs dashed,
-and a link from each load to its fuel plan.
+`/fleet` is the same thing on a map: each truck's run in its own colour,
+loaded legs solid and empty legs dashed along the real roads, fuel stops as
+diamonds, and the trucks driving their runs.
 
 ### `GET /api/places?q=chi`
 
@@ -239,7 +251,7 @@ fuelroute/
   services/optimizer.py     greedy and stop-cost DP planners
   services/hos.py           rest-stop placement and trip timeline
   services/planner.py       ties it together, builds the response
-  services/dispatch.py      fleet dispatch: trucks to loads by fewest empty miles
+  services/dispatch.py      fleet dispatch: chained truck runs with the fewest empty miles
   management/commands/geocode_stations.py
   data/                     price file and its geocoded copy
   templates/fuelroute/      map.html (route planner), fleet.html (dispatch)

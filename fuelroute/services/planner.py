@@ -44,17 +44,21 @@ class PlanOptions:
                    cfg["STOP_COST_USD"], cfg["START_FUEL_PCT"])
 
 
-def _route_cache_key(a: LatLng, b: LatLng) -> str:
-    return "route:v1:%.4f,%.4f:%.4f,%.4f" % (a[0], a[1], b[0], b[1])
+def _route_cache_key(a: LatLng, b: LatLng, via: tuple[LatLng, ...] = ()) -> str:
+    key = "route:v1:%.4f,%.4f:%.4f,%.4f" % (a[0], a[1], b[0], b[1])
+    return key + "".join(":%.4f,%.4f" % p for p in via)
 
 
-def get_route(start: Place, finish: Place, external_calls: list[str]) -> tuple[Route, bool]:
-    key = _route_cache_key(start.point, finish.point)
+def get_route(start: Place, finish: Place, external_calls: list[str],
+              via: tuple[Place, ...] = ()) -> tuple[Route, bool]:
+    vias = tuple(p.point for p in via)
+    key = _route_cache_key(start.point, finish.point, vias)
     route = cache.get(key)
     if route is not None:
         return route, True
     external_calls.append("osrm")
-    route = get_routing_client().route(start.point, finish.point)
+    client = get_routing_client()
+    route = client.route(start.point, finish.point, vias) if vias else client.route(start.point, finish.point)
     cache.set(key, route, settings.FUEL_ROUTE["ROUTE_CACHE_SECONDS"])
     return route, False
 
@@ -87,15 +91,22 @@ def hours_of_service(driving_hours: float) -> dict:
 
 
 def plan_trip(
-    start_query: str, finish_query: str, options: PlanOptions | None = None, include_corridor: bool = False
+    start_query: "str | Place", finish_query: "str | Place", options: PlanOptions | None = None,
+    include_corridor: bool = False, via: "list[str | Place] | tuple" = (),
 ) -> dict:
+    """Plan fuel and rest stops from start to finish, through any `via` points in
+    order (each a place query, or an already resolved Place)."""
     opts = options or PlanOptions.defaults()
     t0 = time.perf_counter()
     external_calls: list[str] = []
 
-    start = geocode(start_query, external_calls)
-    finish = geocode(finish_query, external_calls)
-    route, cached = get_route(start, finish, external_calls)
+    def resolve(q):
+        return q if isinstance(q, Place) else geocode(q, external_calls)
+
+    start = resolve(start_query)
+    finish = resolve(finish_query)
+    stops_via = tuple(resolve(q) for q in via)
+    route, cached = get_route(start, finish, external_calls, stops_via)
 
     samples, sample_miles = resample(route.points, step_miles=1.0)
     # Scale sampled miles to the router's road distance so mile markers line up
@@ -200,6 +211,10 @@ def plan_trip(
         {"type": "Feature", "geometry": {"type": "Point", "coordinates": [finish.lng, finish.lat]},
          "properties": {"kind": "finish", "label": finish.label}},
     ] + [
+        {"type": "Feature", "geometry": {"type": "Point", "coordinates": [v.lng, v.lat]},
+         "properties": {"kind": "via", "order": i, "label": v.label}}
+        for i, v in enumerate(stops_via, 1)
+    ] + [
         {"type": "Feature", "geometry": {"type": "Point", "coordinates": [s["lng"], s["lat"]]},
          "properties": {"kind": "fuel_stop", **{k: v for k, v in s.items() if k not in ("lat", "lng")}}}
         for s in stops
@@ -216,10 +231,12 @@ def plan_trip(
     result = {
         "start": start.as_dict(),
         "finish": finish.as_dict(),
+        "via": [v.as_dict() for v in stops_via],
         "route": {
             "distance_miles": round(route.distance_miles, 1),
             "duration_hours": round(route.duration_hours, 2),
             "provider": route.provider,
+            "leg_miles": [round(m, 1) for m in getattr(route, "leg_miles", ())],
             "geometry": {"type": "LineString", "coordinates": line},
         },
         "fuel_stops": stops,
