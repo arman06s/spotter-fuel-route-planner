@@ -35,11 +35,13 @@ class PlanOptions:
     max_range_miles: float
     mpg: float
     stop_cost: float = 0.0
+    start_fuel_pct: float = 100.0
 
     @classmethod
     def defaults(cls) -> "PlanOptions":
         cfg = settings.FUEL_ROUTE
-        return cls(cfg["CORRIDOR_MILES"], cfg["RESERVE_MILES"], cfg["MAX_RANGE_MILES"], cfg["MPG"], cfg["STOP_COST_USD"])
+        return cls(cfg["CORRIDOR_MILES"], cfg["RESERVE_MILES"], cfg["MAX_RANGE_MILES"], cfg["MPG"],
+                   cfg["STOP_COST_USD"], cfg["START_FUEL_PCT"])
 
 
 def _route_cache_key(a: LatLng, b: LatLng) -> str:
@@ -105,21 +107,23 @@ def plan_trip(
     nearby = get_station_index().near_route(samples, sample_miles, opts.corridor_miles)
     truck_stops = [hos.Spot(s.mile, s) for s in nearby if s.offset_miles <= REST_STOP_MAX_OFFSET_MILES]
 
-    # The truck normally leaves with the reserve. The price list is thin in some
-    # states (8 stations in all of California), so when no listed station lies
-    # within the reserve, assume it leaves with enough to reach the first one and
-    # still have the reserve left, up to a full tank. Plans elsewhere are unchanged.
-    start_fuel = opts.reserve_miles
+    # The truck leaves with start_fuel_pct of a tank (full by default). The price
+    # list is thin in some states (8 stations in all of California), so when a
+    # partly filled truck can't reach a listed station, assume it leaves with
+    # enough to reach the first one and keep the reserve, up to a full tank.
+    asked = opts.max_range_miles * opts.start_fuel_pct / 100
+    start_fuel = asked
     first_mile = min((s.mile for s in nearby), default=None)
-    if first_mile is None or first_mile > opts.reserve_miles:
+    trip_need = route.distance_miles + opts.reserve_miles
+    if start_fuel < trip_need and (first_mile is None or first_mile > start_fuel):
         need = route.distance_miles if first_mile is None else first_mile
-        start_fuel = min(opts.max_range_miles, need + opts.reserve_miles)
+        start_fuel = max(start_fuel, min(opts.max_range_miles, need + opts.reserve_miles))
     notes = []
-    if start_fuel > opts.reserve_miles:
+    if start_fuel > asked + 1e-9:
         notes.append(
-            f"No station in the price list within {opts.reserve_miles:.0f} miles of the start, so the plan "
-            f"assumes the truck leaves with fuel for {start_fuel:.0f} miles ({start_fuel / opts.mpg:.0f} gal) "
-            f"instead of {opts.reserve_miles:.0f}. That fuel is not in the trip cost."
+            f"No station in the price list within {asked:.0f} miles of the start, so the plan assumes the "
+            f"truck leaves with fuel for {start_fuel:.0f} miles ({start_fuel / opts.mpg:.0f} gal) "
+            f"instead of {asked:.0f}."
         )
 
     def fuel_plan(free_at: frozenset = frozenset()):
@@ -229,11 +233,15 @@ def plan_trip(
             "max_range_miles": opts.max_range_miles,
             "reserve_miles": opts.reserve_miles,
             "start_fuel_miles": round(start_fuel, 1),
+            "starting_fuel_gallons": round(start_fuel / opts.mpg, 2),
+            "fuel_burned_gallons": round(route.distance_miles / opts.mpg, 2),
+            "arrival_fuel_gallons": round((start_fuel - route.distance_miles) / opts.mpg + total_gallons, 2),
+            "fuel_cost_per_mile": round(total_cost / route.distance_miles, 3) if route.distance_miles else None,
             "stop_cost_usd": opts.stop_cost,
             "stations_considered": len(nearby),
             "corridor_average_price_per_gallon": round(corridor_avg, 3) if corridor_avg else None,
             "savings_vs_corridor_average": savings,
-            "estimated_co2_kg": round(total_gallons * CO2_KG_PER_GALLON_DIESEL, 1),
+            "estimated_co2_kg": round(route.distance_miles / opts.mpg * CO2_KG_PER_GALLON_DIESEL, 1),
         },
         "notes": notes,
         "rest_stops": rest_stops,

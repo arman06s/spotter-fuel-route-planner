@@ -56,5 +56,23 @@ class OSRMClient:
         )
 
 
+    def table(self, points: list[LatLng]) -> list[list[float | None]]:
+        """Road distances in miles between every pair of points, in one call
+        (OSRM's table service). None where no road connects two points."""
+        coords = ";".join(f"{lng:.6f},{lat:.6f}" for lat, lng in points)
+        url = f"{self.base_url}/table/v1/driving/{coords}"
+        try:
+            resp = self.session.get(url, params={"annotations": "distance"}, timeout=self.timeout)
+        except requests.RequestException as exc:
+            logger.warning("OSRM table request failed: %s", exc)
+            raise RoutingError("Routing service is unreachable right now.") from exc
+        if resp.status_code != 200:
+            raise RoutingError(f"Routing service returned HTTP {resp.status_code}")
+        body = resp.json()
+        if body.get("code") != "Ok" or "distances" not in body:
+            raise RoutingError(f"No distance table ({body.get('code', 'unknown')}).")
+        return [[None if d is None else d / METERS_PER_MILE for d in row] for row in body["distances"]]
+
+
 def get_routing_client() -> OSRMClient:
     return OSRMClient()

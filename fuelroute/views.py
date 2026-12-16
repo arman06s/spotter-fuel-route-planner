@@ -8,6 +8,7 @@ from django.urls import reverse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_http_methods
 
+from .services.dispatch import DispatchError, build_board, solve
 from .services.geocoding import GeocodingError, suggest
 from .services.optimizer import InfeasibleRoute
 from .services.planner import PlanOptions, plan_trip
@@ -59,7 +60,8 @@ def _parse(request: HttpRequest) -> tuple[str, str, PlanOptions]:
     mpg = _float(data, "mpg", d.mpg, 2, 40)
     reserve = _float(data, "reserve_miles", min(d.reserve_miles, max_range / 2), 0, max_range / 2)
     stop_cost = _float(data, "stop_cost", d.stop_cost, 0, 500)
-    return start, finish, PlanOptions(corridor, reserve, max_range, mpg, stop_cost)
+    start_pct = _float(data, "start_fuel_pct", d.start_fuel_pct, 0, 100)
+    return start, finish, PlanOptions(corridor, reserve, max_range, mpg, stop_cost, start_pct)
 
 
 def _flag(data: dict, key: str) -> bool:
@@ -125,7 +127,34 @@ def route_map(request: HttpRequest):
 def _defaults() -> dict:
     d = PlanOptions.defaults()
     return {"mpg": d.mpg, "max_range_miles": d.max_range_miles, "reserve_miles": d.reserve_miles,
-            "stop_cost": d.stop_cost, "corridor_miles": d.corridor_miles}
+            "stop_cost": d.stop_cost, "corridor_miles": d.corridor_miles, "start_fuel_pct": d.start_fuel_pct}
+
+
+def _median_price() -> float:
+    prices = sorted(s.price for s in get_station_index().stations)
+    return prices[len(prices) // 2]
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+def dispatch(request: HttpRequest) -> JsonResponse:
+    """Give each waiting load to the truck with the fewest empty miles.
+    JSON body: {"trucks": [{"id", "at", "home"?}], "loads": [{"id", "pickup", "dropoff"}],
+    "max_empty_miles"?: 600, "mpg"?: 10}."""
+    try:
+        data = _params(request)
+        mpg = _float(data, "mpg", PlanOptions.defaults().mpg, 2, 40)
+        result = solve(build_board(data, mpg, _median_price()))
+    except (BadRequest, DispatchError) as exc:
+        return _error(400, "bad_request", str(exc))
+    except GeocodingError as exc:
+        return _error(422, "location_not_found", str(exc))
+    return JsonResponse(result)
+
+
+@require_GET
+def fleet(request: HttpRequest):
+    return render(request, "fuelroute/fleet.html")
 
 
 @require_GET

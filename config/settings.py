@@ -65,9 +65,11 @@ FUEL_ROUTE = {
     # Vehicle assumptions from the brief.
     "MAX_RANGE_MILES": float(os.environ.get("FR_MAX_RANGE_MILES", 500)),
     "MPG": float(os.environ.get("FR_MPG", 10)),
-    # Fuel kept in the tank at departure and on arrival, so every gallon burned
-    # on the trip is bought (and priced) on the route.
+    # Fuel the truck must still have on arrival.
     "RESERVE_MILES": float(os.environ.get("FR_RESERVE_MILES", 50)),
+    # How full the tank is at departure, in percent. Trucks normally leave the
+    # yard full; the trip cost is the fuel bought on the way.
+    "START_FUEL_PCT": float(os.environ.get("FR_START_FUEL_PCT", 100)),
     # Fixed cost charged per fuel stop when choosing stops (driver time,
     # detour). It removes "stop for half a gallon to save a cent" top-ups.
     # It shapes the plan only; reported totals are fuel cost alone. 0 = pure

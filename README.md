@@ -44,7 +44,8 @@ memory once per process.
 | `start` | yes | | `City, ST`, `City, State`, a 5-digit ZIP, or `lat,lng` |
 | `finish` | yes | | same |
 | `stop_cost` | no | `10` | dollars charged per stop when choosing stops (see below); `0` = cheapest fuel only |
-| `reserve_miles` | no | `50` | fuel kept in the tank at departure and on arrival |
+| `start_fuel_pct` | no | `100` | how full the tank is at departure; trucks normally leave the yard full |
+| `reserve_miles` | no | `50` | fuel the truck must still have on arrival |
 | `corridor_miles` | no | `10` | how far from the route a station may be |
 | `mpg` | no | `10` | fuel economy (brief: 10) |
 | `max_range_miles` | no | `500` | range on a full tank (brief: 500) |
@@ -53,10 +54,42 @@ memory once per process.
 `start` and `finish` also accept a bare city (`Chicago` resolves to the largest
 US city of that name) and `City ST` without a comma, all resolved locally.
 
-The response also carries `summary.savings_vs_corridor_average`,
+`total_fuel_cost` is the diesel bought on the way. The summary also gives
+`starting_fuel_gallons`, `fuel_burned_gallons`, `arrival_fuel_gallons` and
+`fuel_cost_per_mile`. The response also carries `summary.savings_vs_corridor_average`,
 `summary.estimated_co2_kg` (EPA 10.18 kg CO2 per gallon of diesel),
 `rest_stops` (see step 5 below), `arrival_after_hours` on every stop, and an
 `hours_of_service` summary with the door-to-door trip time.
+
+### `POST /api/dispatch` and `GET /fleet`: fleet dispatch
+
+A fleet's biggest hidden cost is empty ("deadhead") miles: driving to a pickup
+or back home with nothing on board. US fleets typically run 15 to 35% of their
+miles empty. Given the trucks and the loads waiting, this endpoint gives each
+load to the truck that drives the fewest empty miles to serve it:
+
+```json
+{"trucks": [{"id": "T3", "at": "Dallas, TX", "home": "Atlanta, GA"}, {"id": "T1", "at": "Nashville, TN"}],
+ "loads":  [{"id": "L3", "pickup": "Fort Worth, TX", "dropoff": "Birmingham, AL"}],
+ "max_empty_miles": 600}
+```
+
+* `at` is where the truck is, or where it will be free: the drop-off of the
+  load it is carrying now. So a truck finishing in Dallas gets the Fort Worth
+  pickup instead of a truck sent empty from Atlanta.
+* `home` is optional. When given, the drive from the drop-off back home counts
+  as empty miles too, so a load that ends near home (a backhaul) wins.
+* The whole board is solved at once with the Hungarian method (minimum-cost
+  assignment, O(n³), a few milliseconds for 40 trucks). Dispatching one load
+  at a time to the nearest free truck is greedy: it can take the one truck
+  that a later load needed. The response compares three rules, optimized,
+  nearest truck first and in order received, on empty miles, utilization
+  (loaded miles over all miles) and the diesel burned on empty miles.
+* Distances come from one OSRM table call for every pair of places. If it
+  fails, straight-line miles × 1.2 are used and the response says so.
+
+`/fleet` is the same thing on a map: loaded legs solid, empty legs dashed,
+and a link from each load to its fuel plan.
 
 ### `GET /api/places?q=chi`
 
@@ -117,9 +150,8 @@ Other endpoints: `GET /api/route/map` (HTML map), `GET /api/health`.
    is matched to its closest point on the route, which gives its mile marker
    and its distance off the route. Only stations within `corridor_miles` count.
 4. **Cheapest stops.** This is the "gas station problem" on a line:
-   * The truck leaves with `reserve_miles` of fuel and must arrive with the
-     same, so the fuel bought equals the fuel burned on the trip (see the
-     assumptions below for starts with no listed station nearby).
+   * The truck leaves with `start_fuel_pct` of a tank (full by default) and
+     must arrive with `reserve_miles` left; it buys the difference on the way.
    * `plan_fuel_stops` is the classic greedy rule: if a cheaper station is
      within a tank's reach, buy just enough to get there; otherwise fill up and
      go to the cheapest station in reach. It is optimal for fuel cost and is
@@ -169,12 +201,13 @@ Other endpoints: `GET /api/route/map` (HTML map), `GET /api/health`.
   10-mile corridor absorbs that imprecision. Canadian rows are skipped because
   routes are US-only. Some truck stops appear more than once; the cheapest
   price is kept.
-* The first and last 50 miles are covered by the reserve. The price list is
-  thin in places (8 stations in all of California, none within 100 miles of
-  Los Angeles), so when no listed station is within the reserve distance of
-  the start, the truck is assumed to leave with enough fuel to reach the first
-  one and keep the reserve, up to a full tank. The response says so in
-  `notes` and `summary.start_fuel_miles`; that fuel is not in the trip cost.
+* The truck leaves full and arrives with at least 50 miles of fuel left. The
+  trip cost is the diesel bought on the way; the fuel already in the tank was
+  bought before the trip. Set `start_fuel_pct` to plan from a part-full tank.
+* The price list is thin in places (8 stations in all of California, none
+  within 100 miles of Los Angeles). If a part-full truck can't reach a listed
+  station, it is assumed to leave with enough to reach the first one, and the
+  response says so in `notes`.
 * The OSRM demo server is shared and rate-limited. For production, point
   `FR_OSRM_BASE_URL` at a self-hosted OSRM or another provider; only
   `services/routing.py` changes.
@@ -190,7 +223,7 @@ request after a while takes longer.
 ## Configuration
 
 Environment variables (defaults in `config/settings.py`): `FR_MAX_RANGE_MILES`,
-`FR_MPG`, `FR_RESERVE_MILES`, `FR_STOP_COST_USD`, `FR_CORRIDOR_MILES`,
+`FR_MPG`, `FR_RESERVE_MILES`, `FR_START_FUEL_PCT`, `FR_STOP_COST_USD`, `FR_CORRIDOR_MILES`,
 `FR_OSRM_BASE_URL`, `FR_NOMINATIM_FALLBACK`, `FR_HTTP_TIMEOUT`,
 `DJANGO_SECRET_KEY`, `DJANGO_DEBUG`, `DJANGO_ALLOWED_HOSTS`.
 
@@ -206,9 +239,10 @@ fuelroute/
   services/optimizer.py     greedy and stop-cost DP planners
   services/hos.py           rest-stop placement and trip timeline
   services/planner.py       ties it together, builds the response
+  services/dispatch.py      fleet dispatch: trucks to loads by fewest empty miles
   management/commands/geocode_stations.py
   data/                     price file and its geocoded copy
-  templates/fuelroute/map.html
+  templates/fuelroute/      map.html (route planner), fleet.html (dispatch)
   tests/                    optimizer, rest-stop, geo/index and API tests
 docs/postman_collection.json
 render.yaml, Procfile          deploy config

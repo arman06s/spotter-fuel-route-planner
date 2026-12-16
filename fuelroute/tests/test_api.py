@@ -52,9 +52,11 @@ class RouteApiTests(SimpleTestCase):
         summary = body["summary"]
         dist = body["route"]["distance_miles"]
         self.assertGreater(dist, 900)
-        # Every mile is paid for once: gallons == distance / mpg.
-        self.assertAlmostEqual(summary["total_gallons"], dist / 10, delta=0.2)
-        self.assertGreaterEqual(summary["number_of_stops"], 2)  # > 500 miles needs at least two purchases
+        # Leaves full (500 mi), arrives with the 50-mile reserve: buys the rest.
+        self.assertEqual(summary["start_fuel_miles"], 500)
+        self.assertAlmostEqual(summary["total_gallons"], (dist + 50 - 500) / 10, delta=0.2)
+        self.assertAlmostEqual(summary["arrival_fuel_gallons"], 5, delta=0.1)
+        self.assertGreaterEqual(summary["number_of_stops"], 1)
         self.assertAlmostEqual(sum(s["cost"] for s in body["fuel_stops"]), summary["total_fuel_cost"], delta=0.05)
         # Stops are in route order and no leg exceeds the tank range.
         marks = [0.0] + [s["mile_marker"] for s in body["fuel_stops"]] + [dist]
@@ -96,23 +98,26 @@ class RouteApiTests(SimpleTestCase):
         short = [(41.8781, -87.6298), (41.5236, -90.5776)]
         self.client_patch.return_value = FakeClient(route=fake_route(short))
         body = self.get(start="Chicago, IL", finish="Davenport, IA").json()
-        self.assertEqual(body["summary"]["number_of_stops"], 1)
+        self.assertEqual(body["summary"]["number_of_stops"], 0)  # a full tank covers it
+        low = self.get(start="Chicago, IL", finish="Davenport, IA", start_fuel_pct=20).json()
+        self.assertEqual(low["summary"]["number_of_stops"], 1)
 
     def test_start_with_no_listed_station_nearby_still_plans(self):
         # The price list has 8 California stations and none within 100 miles of
         # Los Angeles. The truck is assumed to leave with enough to reach one.
         la_vegas = [(34.0522, -118.2437), (34.8958, -117.0173), (35.2669, -116.0784), (36.1699, -115.1398)]
         self.client_patch.return_value = FakeClient(route=fake_route(la_vegas))
-        resp = self.get(start="Los Angeles, CA", finish="Las Vegas, NV")
+        resp = self.get(start="Los Angeles, CA", finish="Las Vegas, NV", start_fuel_pct=10)
         self.assertEqual(resp.status_code, 200, resp.content)
         body = resp.json()
-        self.assertGreater(body["summary"]["start_fuel_miles"], body["summary"]["reserve_miles"])
+        self.assertGreater(body["summary"]["start_fuel_miles"], 50)
         self.assertEqual(len(body["notes"]), 1)
 
-    def test_start_near_a_station_keeps_the_reserve_as_starting_fuel(self):
-        body = self.get(start="Chicago, IL", finish="Denver, CO").json()
-        self.assertEqual(body["summary"]["start_fuel_miles"], body["summary"]["reserve_miles"])
+    def test_start_near_a_station_keeps_the_requested_starting_fuel(self):
+        body = self.get(start="Chicago, IL", finish="Denver, CO", start_fuel_pct=10).json()
+        self.assertEqual(body["summary"]["start_fuel_miles"], 50)
         self.assertEqual(body["notes"], [])
+        self.assertEqual(self.get(start="Chicago, IL", finish="Denver, CO", start_fuel_pct=120).status_code, 400)
 
     def test_missing_params(self):
         resp = self.get(start="Chicago, IL")
@@ -183,14 +188,14 @@ class PlannerUiAndOptionsTests(SimpleTestCase):
         truck = self.client.get("/api/route", {"start": "Chicago, IL", "finish": "Denver, CO",
                                                 "mpg": "6.5", "max_range_miles": "1000"}).json()
         self.assertEqual(truck["summary"]["mpg"], 6.5)
-        self.assertGreater(truck["summary"]["total_gallons"], spec["summary"]["total_gallons"])
+        self.assertGreater(truck["summary"]["fuel_burned_gallons"], spec["summary"]["fuel_burned_gallons"])
         self.assertEqual(self.client.get("/api/route", {"start": "Chicago, IL", "finish": "Denver, CO", "mpg": "0"}).status_code, 400)
 
     def test_summary_extras_and_corridor_layer(self):
         body = self.client.get("/api/route", {"start": "Chicago, IL", "finish": "Denver, CO", "include_corridor": "1"}).json()
         s = body["summary"]
         self.assertGreaterEqual(s["savings_vs_corridor_average"], 0)
-        self.assertAlmostEqual(s["estimated_co2_kg"], s["total_gallons"] * 10.18, delta=0.2)
+        self.assertAlmostEqual(s["estimated_co2_kg"], s["fuel_burned_gallons"] * 10.18, delta=0.2)
         hos = body["hours_of_service"]
         self.assertGreaterEqual(hos["estimated_trip_hours"], hos["driving_hours"])
         chosen = [c for c in body["corridor_stations"] if c["chosen"]]
@@ -226,3 +231,87 @@ class PlannerUiAndOptionsTests(SimpleTestCase):
         resp = self.client.get("/api/route/map")
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, 'id="defaults-data"')
+
+
+class DispatchTests(SimpleTestCase):
+    """Fleet dispatch. The routing table is unavailable here, so distances fall
+    back to straight-line miles x 1.2 and the tests run offline."""
+
+    def setUp(self):
+        cache.clear()
+        client = mock.Mock()
+        client.table.side_effect = RoutingError("offline")
+        patcher = mock.patch("fuelroute.services.dispatch.get_routing_client", return_value=client)
+        self.addCleanup(patcher.stop)
+        patcher.start()
+
+    def post(self, body):
+        return self.client.post("/api/dispatch", body, content_type="application/json")
+
+    BOARD = {
+        "trucks": [{"id": "T1", "at": "Nashville, TN"}, {"id": "T2", "at": "Memphis, TN"},
+                   {"id": "T3", "at": "Dallas, TX", "home": "Atlanta, GA"}],
+        "loads": [{"id": "L1", "pickup": "Huntingdon, TN", "dropoff": "Little Rock, AR"},
+                  {"id": "L2", "pickup": "Knoxville, TN", "dropoff": "Louisville, KY"},
+                  {"id": "L3", "pickup": "Fort Worth, TX", "dropoff": "Birmingham, AL"}],
+    }
+
+    def test_beats_nearest_truck_first(self):
+        resp = self.post(self.BOARD)
+        self.assertEqual(resp.status_code, 200, resp.content)
+        body = resp.json()
+        got = {a["load"]: a["truck"] for a in body["assignments"]}
+        # Nearest-first sends T1 to Huntingdon and then T2 all the way to Knoxville.
+        self.assertEqual(got, {"L1": "T2", "L2": "T1", "L3": "T3"})
+        c = body["comparison"]
+        self.assertLess(c["optimized"]["empty_miles"], c["nearest_truck"]["empty_miles"])
+        self.assertGreater(c["optimized"]["utilization"], c["nearest_truck"]["utilization"])
+        self.assertIn("straight-line", body["assumptions"]["distances"])
+
+    def test_backhaul_counts_the_drive_home(self):
+        body = self.post(self.BOARD).json()
+        t3 = next(a for a in body["assignments"] if a["truck"] == "T3")
+        self.assertGreater(t3["empty_back_home_miles"], 0)
+        self.assertLess(t3["empty_back_home_miles"], 200)  # Birmingham is close to Atlanta
+
+    def test_load_out_of_reach_is_reported(self):
+        body = self.post({"trucks": [{"at": "Seattle, WA"}], "loads": [{"pickup": "Miami, FL", "dropoff": "Tampa, FL"}]}).json()
+        self.assertEqual(body["assignments"], [])
+        self.assertEqual(len(body["unserved_loads"]), 1)
+
+    def test_uses_one_table_call_when_available(self):
+        n = 5  # two trucks + three distinct places in the loads
+        client = mock.Mock()
+        client.table.return_value = [[0.0 if i == j else 100.0 for j in range(n)] for i in range(n)]
+        with mock.patch("fuelroute.services.dispatch.get_routing_client", return_value=client):
+            body = self.post({"trucks": [{"at": "Chicago, IL"}, {"at": "Denver, CO"}],
+                              "loads": [{"pickup": "Omaha, NE", "dropoff": "Dallas, TX"},
+                                        {"pickup": "Dallas, TX", "dropoff": "Chicago, IL"}]}).json()
+        self.assertEqual(client.table.call_count, 1)
+        self.assertEqual(body["meta"]["external_api_calls"], 1)
+        self.assertIn("road miles", body["assumptions"]["distances"])
+
+    def test_bad_input(self):
+        self.assertEqual(self.post({"trucks": [], "loads": []}).status_code, 400)
+        self.assertEqual(self.post({"trucks": "x"}).status_code, 400)
+        self.assertEqual(self.post({"trucks": [{"at": "Nowhereville, ZZ"}], "loads": [{"pickup": "Dallas, TX", "dropoff": "Austin, TX"}]}).status_code, 422)
+
+    def test_fleet_page_renders(self):
+        resp = self.client.get("/fleet")
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "Fleet dispatch")
+
+
+class HungarianTests(SimpleTestCase):
+    def test_matches_brute_force(self):
+        import itertools
+        import random
+        from fuelroute.services.dispatch import hungarian
+        rng = random.Random(3)
+        for _ in range(200):
+            n = rng.randint(1, 6)
+            m = [[rng.randint(-50, 100) for _ in range(n)] for _ in range(n)]
+            cols = hungarian(m)
+            best = min(sum(m[i][p[i]] for i in range(n)) for p in itertools.permutations(range(n)))
+            self.assertEqual(sorted(cols), list(range(n)))
+            self.assertEqual(sum(m[i][cols[i]] for i in range(n)), best)

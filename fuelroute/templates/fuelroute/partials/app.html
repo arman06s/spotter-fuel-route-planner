@@ -13,10 +13,10 @@
 
   const DEFAULTS = JSON.parse($("#defaults-data").textContent);
   const PROFILES = {
-    spec: { label: "Assessment spec", mpg: DEFAULTS.mpg, max_range_miles: DEFAULTS.max_range_miles, stop_cost: DEFAULTS.stop_cost, corridor_miles: DEFAULTS.corridor_miles },
-    class8: { label: "Class 8 typical", mpg: 6.5, max_range_miles: 1000, stop_cost: 25, corridor_miles: 10 },
+    spec: { label: "Assessment spec", mpg: DEFAULTS.mpg, max_range_miles: DEFAULTS.max_range_miles, stop_cost: DEFAULTS.stop_cost, corridor_miles: DEFAULTS.corridor_miles, start_fuel_pct: DEFAULTS.start_fuel_pct },
+    class8: { label: "Class 8 typical", mpg: 6.5, max_range_miles: 1000, stop_cost: 25, corridor_miles: 10, start_fuel_pct: 100 },
   };
-  const OPTION_KEYS = ["mpg", "max_range_miles", "stop_cost", "corridor_miles"];
+  const OPTION_KEYS = ["mpg", "max_range_miles", "start_fuel_pct", "stop_cost", "corridor_miles"];
 
   /* ---------- Map ---------- */
   const map = L.map("map", { zoomControl: false, zoomSnap: 0.25 }).setView([39.5, -96], 4.5);
@@ -74,6 +74,7 @@
   const fmt = {
     mpg: (v) => `${v} mpg`, max_range_miles: (v) => `${n0.format(v)} mi`,
     stop_cost: (v) => (+v === 0 ? "off" : money.format(v).replace(".00", "")), corridor_miles: (v) => `${v} mi`,
+    start_fuel_pct: (v) => (+v === 100 ? "Full" : `${v}%`),
   };
   function setOptions(opts, profile) {
     OPTION_KEYS.forEach((k) => { if (opts[k] != null) sliders[k].value = opts[k]; });
@@ -288,6 +289,7 @@
     $("#plan-btn").classList.toggle("loading", on);
     $("#plan-btn .label").textContent = on ? "Planning…" : "Plan route";
     $("#map-progress").hidden = !on;
+    $("#truck-loader").hidden = !on;
     if (on && !current) $("#results").innerHTML = '<div class="skeleton"></div><div class="skeleton" style="height:112px"></div><div class="skeleton" style="height:200px"></div>';
   }
   window.addEventListener("popstate", () => {
@@ -352,7 +354,7 @@
       <section class="summary reveal">
         <div class="lane"><b>${esc(d.start.label)}</b> to <b>${esc(d.finish.label)}</b></div>
         <div class="total num" id="total-v">$0</div>
-        <div class="sub">Fuel for ${n1.format(s.total_gallons)} gal at ${s.number_of_stops} stop${s.number_of_stops === 1 ? "" : "s"}, $${(s.average_price_per_gallon ?? 0).toFixed(3)}/gal average</div>
+        <div class="sub">${s.number_of_stops ? `Fuel for ${n1.format(s.total_gallons)} gal at ${s.number_of_stops} stop${s.number_of_stops === 1 ? "" : "s"}, $${(s.average_price_per_gallon ?? 0).toFixed(3)}/gal average` : "No fuel stop needed; the starting tank covers the trip"}</div>
         ${s.savings_vs_corridor_average > 0.5 ? `<div class="savings"><b>${money.format(s.savings_vs_corridor_average)}</b> less than the corridor average of $${s.corridor_average_price_per_gallon.toFixed(3)}/gal</div>` : ""}
         <dl class="facts">
           <div><dt>Distance</dt><dd id="dist-v">0 mi</dd></div>
@@ -371,7 +373,7 @@
         <ol class="timeline">
           <li class="tl endpoint"><span class="pin">A</span><div class="body"><div class="name">${esc(d.start.label)}</div>
             <label class="where depart">Leave <input type="datetime-local" id="depart" value="${localInputValue(departAt)}" aria-label="Departure time"></label>
-            <div class="where">${(s.start_fuel_miles ?? s.reserve_miles) > s.reserve_miles ? `With fuel for ${n0.format(s.start_fuel_miles)} mi to reach the first listed station` : `With ${n0.format(s.reserve_miles)} mi of fuel in reserve`}</div></div></li>
+            <div class="where">${s.start_fuel_miles >= s.max_range_miles - 0.5 ? `Full tank, ${n0.format(s.start_fuel_miles)} mi of range` : `With fuel for ${n0.format(s.start_fuel_miles)} mi`}</div></div></li>
           ${events.map((e) => e.rest ? restItem(e.rest, e.j) : ((x, i) => `
           <li class="tl stop" data-i="${i}"><span class="pin">${x.stop}</span>
             <div class="body">
@@ -385,7 +387,7 @@
                 <a class="dir" href="https://www.google.com/maps/dir/?api=1&destination=${x.lat},${x.lng}" target="_blank" rel="noopener">Directions</a>
               </div>
             </div></li>`)(e.fuel, e.i)).join("")}
-          <li class="tl endpoint finish"><span class="pin">B</span><div class="body"><div class="name">${esc(d.finish.label)}</div><div class="where">Arrive ${eta(hosH_total)} · ${n0.format(s.total_distance_miles)} mi, reserve intact</div></div></li>
+          <li class="tl endpoint finish"><span class="pin">B</span><div class="body"><div class="name">${esc(d.finish.label)}</div><div class="where">Arrive ${eta(hosH_total)} · ${n0.format(s.total_distance_miles)} mi, ${n0.format(s.arrival_fuel_gallons)} gal left</div></div></li>
         </ol>
       </section>
       <section class="reveal" style="animation-delay:.15s">
@@ -614,7 +616,7 @@
     const d = current, ll = d.route.geometry.coordinates.map(([lng, lat]) => L.latLng(lat, lng));
     const cum = [0]; for (let i = 1; i < ll.length; i++) cum.push(cum[i - 1] + ll[i - 1].distanceTo(ll[i]));
     const total = cum[cum.length - 1], dist = d.summary.total_distance_miles, ms = 9000;
-    const marker = L.marker(ll[0], { icon: L.divIcon({ className: "", html: '<div class="truck-dot"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }), zIndexOffset: 2000, interactive: false }).addTo(map);
+    const marker = L.marker(ll[0], { icon: L.divIcon({ className: "truck-marker", html: $("#truck-tpl").innerHTML, iconSize: [40, 20], iconAnchor: [20, 16] }), zIndexOffset: 2000, interactive: false }).addTo(map);
     replay = { marker, raf: 0 }; $("#replay").lastChild.textContent = " Stop";
     const t0 = performance.now(); let j = 1;
     const step = (t) => {
@@ -622,6 +624,7 @@
       while (j < cum.length - 1 && cum[j] < target) j++;
       const a = ll[j - 1], b = ll[j], f = (target - cum[j - 1]) / ((cum[j] - cum[j - 1]) || 1);
       marker.setLatLng([a.lat + (b.lat - a.lat) * f, a.lng + (b.lng - a.lng) * f]);
+      if (Math.abs(b.lng - a.lng) > 1e-4) marker.getElement()?.classList.toggle("west", b.lng < a.lng);
       cursorAt(d, k * dist);
       d.fuel_stops.forEach((x, i) => hot(i, Math.abs(x.mile_marker - k * dist) < dist * 0.015));
       (d.rest_stops || []).forEach((r, j) => restHot(j, Math.abs(r.mile_marker - k * dist) < dist * 0.015));

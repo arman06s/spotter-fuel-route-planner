@@ -73,6 +73,11 @@
   .icon-btn:hover { color: var(--text); background: var(--sunken); }
   [data-theme="dark"] .i-moon, [data-theme="light"] .i-sun { display: none; }
 
+  .views { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; padding-top: var(--s2) !important; padding-bottom: var(--s2) !important; }
+  .views a { display: grid; place-items: center; height: 30px; border-radius: var(--r-pill); font-size: 13px; font-weight: 600; color: var(--muted); text-decoration: none !important; }
+  .views a:hover { color: var(--text); background: var(--sunken); }
+  .views a[aria-current="page"] { color: var(--text); background: var(--sunken); box-shadow: inset 0 -2px 0 var(--route); }
+
   /* Form */
   .route-form { display: flex; flex-direction: column; gap: var(--s3); }
   .waypoints { display: flex; align-items: center; gap: var(--s2); }
@@ -226,6 +231,25 @@
   .credit a { color: var(--muted); text-decoration: underline; text-decoration-color: var(--line); }
 
   /* Things that float over the map */
+  /* Truck: loader while planning, and the marker that drives the replay. */
+  .truck-svg { width: 56px !important; height: 28px !important; stroke: none !important; overflow: visible; }
+  .truck-svg .t-box { fill: var(--route); }
+  .truck-svg .t-cab { fill: var(--text); }
+  .truck-svg .t-win { fill: var(--surface); }
+  .truck-svg .t-wheel { fill: var(--text); stroke: var(--surface) !important; stroke-width: 2px !important; }
+  .truck-loader { position: fixed; z-index: 1050; left: calc(var(--sidebar) + (100vw - var(--sidebar)) / 2); top: 50%; transform: translate(-50%, -50%);
+                  width: 220px; padding: var(--s4) var(--s4) var(--s3); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--shadow); text-align: center; }
+  .truck-loader .road { position: relative; height: 40px; overflow: hidden; }
+  .truck-loader .road::after { content: ""; position: absolute; left: 0; right: 0; bottom: 4px; height: 2px;
+                               background: repeating-linear-gradient(90deg, var(--muted) 0 12px, transparent 12px 22px); animation: road .5s linear infinite; }
+  .truck-loader .truck-svg { position: absolute; left: 50%; bottom: 6px; margin-left: -28px; animation: bump .35s ease-in-out infinite alternate; }
+  .truck-loader p { margin-top: var(--s2); font-size: 13px; color: var(--muted); }
+  @keyframes road { to { background-position: -22px 0; } }
+  @keyframes bump { to { transform: translateY(-1.5px); } }
+  .truck-marker .truck-svg { width: 40px !important; height: 20px !important; filter: drop-shadow(0 1px 2px oklch(0% 0 0 / .45)); transition: transform .2s; }
+  .truck-marker.west .truck-svg { transform: scaleX(-1); }
+  @media (max-width: 820px) { .truck-loader { left: 50%; top: 30%; } }
+  @media (prefers-reduced-motion: reduce) { .truck-loader .road::after, .truck-loader .truck-svg { animation: none; } }
   .map-progress { position: fixed; z-index: 1100; top: 0; left: var(--sidebar); right: 0; height: 2px; overflow: hidden; }
   .map-progress span { display: block; height: 100%; width: 30%; background: var(--route); animation: indet 1s ease-in-out infinite; }
   @keyframes indet { from { transform: translateX(-100%); } to { transform: translateX(340%); } }

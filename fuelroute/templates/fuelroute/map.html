@@ -24,6 +24,8 @@
 <body>
 <div id="map" aria-label="Route map"></div>
 <div class="map-progress" id="map-progress" hidden><span></span></div>
+<div class="truck-loader" id="truck-loader" hidden role="status"><div class="road">{% include "fuelroute/partials/truck.html" %}</div><p>Planning the route and fuel stops</p></div>
+<template id="truck-tpl">{% include "fuelroute/partials/truck.html" %}</template>
 
 <aside class="panel" id="panel">
   <div class="sheet-handle" aria-hidden="true"></div>
@@ -40,6 +42,7 @@
       <svg class="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
     </button>
   </header>
+  <nav class="views" aria-label="Views"><a href="{% url 'fuelroute:index' %}" aria-current="page">Route planner</a><a href="{% url 'fuelroute:fleet' %}">Fleet dispatch</a></nav>
 
   <form class="route-form" id="route-form" method="get" action="{% url 'fuelroute:route-map' %}" autocomplete="off" novalidate>
     <div class="waypoints">
@@ -86,6 +89,8 @@
           <input type="range" name="mpg" min="4" max="20" step="0.5"></label>
         <label class="slider"><span>Range on a full tank</span><output data-for="max_range_miles"></output>
           <input type="range" name="max_range_miles" min="200" max="1500" step="50"></label>
+        <label class="slider"><span>Fuel at departure</span><output data-for="start_fuel_pct"></output>
+          <input type="range" name="start_fuel_pct" min="10" max="100" step="10"></label>
         <label class="slider"><span>Cost of each stop <i title="Driver time and detour. Higher values mean fewer, bigger fills. 0 = cheapest fuel only.">?</i></span><output data-for="stop_cost"></output>
           <input type="range" name="stop_cost" min="0" max="60" step="5"></label>
         <label class="slider"><span>Search corridor</span><output data-for="corridor_miles"></output>
