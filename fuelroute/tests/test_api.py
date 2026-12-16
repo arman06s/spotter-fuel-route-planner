@@ -98,6 +98,22 @@ class RouteApiTests(SimpleTestCase):
         body = self.get(start="Chicago, IL", finish="Davenport, IA").json()
         self.assertEqual(body["summary"]["number_of_stops"], 1)
 
+    def test_start_with_no_listed_station_nearby_still_plans(self):
+        # The price list has 8 California stations and none within 100 miles of
+        # Los Angeles. The truck is assumed to leave with enough to reach one.
+        la_vegas = [(34.0522, -118.2437), (34.8958, -117.0173), (35.2669, -116.0784), (36.1699, -115.1398)]
+        self.client_patch.return_value = FakeClient(route=fake_route(la_vegas))
+        resp = self.get(start="Los Angeles, CA", finish="Las Vegas, NV")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        body = resp.json()
+        self.assertGreater(body["summary"]["start_fuel_miles"], body["summary"]["reserve_miles"])
+        self.assertEqual(len(body["notes"]), 1)
+
+    def test_start_near_a_station_keeps_the_reserve_as_starting_fuel(self):
+        body = self.get(start="Chicago, IL", finish="Denver, CO").json()
+        self.assertEqual(body["summary"]["start_fuel_miles"], body["summary"]["reserve_miles"])
+        self.assertEqual(body["notes"], [])
+
     def test_missing_params(self):
         resp = self.get(start="Chicago, IL")
         self.assertEqual(resp.status_code, 400)

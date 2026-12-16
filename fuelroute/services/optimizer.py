@@ -70,16 +70,21 @@ def plan_fuel_stops(
     max_range_miles: float,
     mpg: float,
     reserve_miles: float = 0.0,
+    start_fuel_miles: float | None = None,
 ) -> FuelPlan[T]:
     """Return the cheapest set of fuel purchases for the route.
 
-    The vehicle leaves with ``reserve_miles`` of fuel and must arrive with the
-    same reserve, so the fuel bought equals the fuel burned on the trip.
+    The vehicle leaves with ``start_fuel_miles`` of fuel (default: the reserve)
+    and must arrive with ``reserve_miles`` left, so with the default the fuel
+    bought equals the fuel burned on the trip.
     """
     if max_range_miles <= 0 or mpg <= 0:
         raise ValueError("max_range_miles and mpg must be positive")
     if not 0 <= reserve_miles <= max_range_miles:
         raise ValueError("reserve_miles must be between 0 and max_range_miles")
+    start = reserve_miles if start_fuel_miles is None else start_fuel_miles
+    if not 0 <= start <= max_range_miles:
+        raise ValueError("start_fuel_miles must be between 0 and max_range_miles")
 
     cap = max_range_miles
     stations = sorted((c for c in candidates if 0 <= c.mile <= route_miles), key=lambda c: (c.mile, c.price))
@@ -92,12 +97,12 @@ def plan_fuel_stops(
 
     plan: FuelPlan[T] = FuelPlan()
 
-    # Leave the origin with the reserve and drive to the first node.
-    if miles[0] > reserve_miles + EPS:
+    # Leave the origin with the starting fuel and drive to the first node.
+    if miles[0] > start + EPS:
         raise InfeasibleRoute(
-            f"No fuel station within the first {reserve_miles:.0f} miles of the route.", at_mile=0.0
+            f"No fuel station within the first {start:.0f} miles of the route.", at_mile=0.0
         )
-    i, fuel = 0, reserve_miles - miles[0]
+    i, fuel = 0, start - miles[0]
 
     while i != dest:
         here = miles[i]
@@ -149,6 +154,7 @@ def plan_fuel_stops_with_stop_cost(
     reserve_miles: float = 0.0,
     stop_cost: float = 0.0,
     resolution_miles: float = 0.5,
+    start_fuel_miles: float | None = None,
 ) -> FuelPlan[T]:
     """Cheapest plan when every stop also carries a fixed cost (time, detour).
 
@@ -160,17 +166,20 @@ def plan_fuel_stops_with_stop_cost(
     The reported cost and gallons exclude ``stop_cost``; it only shapes the plan.
     """
     if stop_cost <= 0:
-        return plan_fuel_stops(candidates, route_miles, max_range_miles, mpg, reserve_miles)
+        return plan_fuel_stops(candidates, route_miles, max_range_miles, mpg, reserve_miles, start_fuel_miles)
 
+    start_miles = reserve_miles if start_fuel_miles is None else start_fuel_miles
     q = resolution_miles
     cap = int(round(max_range_miles / q))
     stations = sorted((c for c in candidates if 0 <= c.mile <= route_miles), key=lambda c: (c.mile, c.price))
     pos = [int(round(c.mile / q)) for c in stations]
     end = int(round((route_miles + reserve_miles) / q))
-    reserve = int(round(reserve_miles / q))
-    if not stations or pos[0] > reserve:
+    start = min(cap, int(round(start_miles / q)))
+    if start >= end:
+        return FuelPlan()  # the starting fuel already covers the trip and the reserve
+    if not stations or pos[0] > start:
         raise InfeasibleRoute(
-            f"No fuel station within the first {reserve_miles:.0f} miles of the route.", at_mile=0.0
+            f"No fuel station within the first {start_miles:.0f} miles of the route.", at_mile=0.0
         )
     INF = np.inf
     n = len(stations)
@@ -197,10 +206,10 @@ def plan_fuel_stops_with_stop_cost(
         after[i] = a
         nxt = np.where(buy < a - 1e-12, buy, a)
 
-    fuel = reserve - pos[0]
+    fuel = start - pos[0]
     if nxt[fuel] == INF:
         # Report the first gap the tank cannot span, as the greedy does.
-        plan_fuel_stops(candidates, route_miles, max_range_miles, mpg, reserve_miles)
+        plan_fuel_stops(candidates, route_miles, max_range_miles, mpg, reserve_miles, start_fuel_miles)
         raise InfeasibleRoute("No feasible fuel plan for this route.", at_mile=0.0)
 
     # Forward pass: follow the optimal choices from the start.

@@ -275,8 +275,11 @@
       render(data);
     } catch (e) {
       if (e.name === "AbortError") return;
-      toast(e.message);
-      if (!current) $("#results").innerHTML = `<div class="notice reveal"><b>Couldn't plan that trip.</b><p>${esc(e.message)}</p></div>`;
+      // Drop the previous trip so its numbers aren't mistaken for this one.
+      stopReplay(); current = null;
+      Object.values(layers).forEach((l) => l.clearLayers());
+      stopMarkers = []; restMarkers = [];
+      $("#results").innerHTML = `<div class="notice reveal"><b>Couldn't plan ${esc(start)} to ${esc(finish)}.</b><p>${esc(e.message)}</p></div>`;
     } finally {
       clearTimeout(wake); $("#wake")?.remove(); setLoading(false);
     }
@@ -357,6 +360,7 @@
           <div><dt>Rest</dt><dd>${hosV}</dd></div>
           <div><dt>Door to door</dt><dd>${hosH}</dd></div>
         </dl>
+        ${(d.notes || []).map((n) => `<p class="plan-note">${esc(n)}</p>`).join("")}
       </section>
       <section class="chart reveal" style="animation-delay:.05s">
         <div class="sec-title"><h2>Fuel in the tank, gal</h2><span class="legend-inline" id="tank-read"><span><i style="background:var(--fuel)"></i>Level</span><span><i style="background:var(--bad)"></i>Reserve</span>${(d.rest_stops || []).length ? '<span><i style="background:var(--rest)"></i>Rest</span>' : ""}</span></div>
@@ -367,7 +371,7 @@
         <ol class="timeline">
           <li class="tl endpoint"><span class="pin">A</span><div class="body"><div class="name">${esc(d.start.label)}</div>
             <label class="where depart">Leave <input type="datetime-local" id="depart" value="${localInputValue(departAt)}" aria-label="Departure time"></label>
-            <div class="where">With ${n0.format(s.reserve_miles)} mi of fuel in reserve</div></div></li>
+            <div class="where">${(s.start_fuel_miles ?? s.reserve_miles) > s.reserve_miles ? `With fuel for ${n0.format(s.start_fuel_miles)} mi to reach the first listed station` : `With ${n0.format(s.reserve_miles)} mi of fuel in reserve`}</div></div></li>
           ${events.map((e) => e.rest ? restItem(e.rest, e.j) : ((x, i) => `
           <li class="tl stop" data-i="${i}"><span class="pin">${x.stop}</span>
             <div class="body">
@@ -461,7 +465,7 @@
   /* ---------- Tank chart ---------- */
   function tankSeries(d) {
     const s = d.summary, mpg = s.mpg, cap = s.max_range_miles / mpg;
-    const pts = [[0, s.reserve_miles / mpg]];
+    const pts = [[0, (s.start_fuel_miles ?? s.reserve_miles) / mpg]];
     d.fuel_stops.forEach((x) => { pts.push([x.mile_marker, x.fuel_on_arrival_gallons]); pts.push([x.mile_marker, x.fuel_on_arrival_gallons + x.gallons]); });
     const last = pts[pts.length - 1];
     pts.push([s.total_distance_miles, Math.max(0, last[1] - (s.total_distance_miles - last[0]) / mpg)]);

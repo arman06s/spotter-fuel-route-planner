@@ -78,6 +78,14 @@ class OptimizerTests(SimpleTestCase):
         with self.assertRaises(InfeasibleRoute):
             plan([(80, 3.0)], route_miles=300, cap=500, reserve=50)
 
+    def test_extra_starting_fuel_reaches_a_far_first_station(self):
+        cands = [Candidate(mile=80, price=3.0, ref=0)]
+        for fn in (plan_fuel_stops, lambda *a, **k: plan_fuel_stops_with_stop_cost(*a, stop_cost=10, **k)):
+            p = fn(cands, 300, 500, 1, 50, start_fuel_miles=130)
+            # Bought: 300 miles driven + 50 reserve on arrival - 130 brought along.
+            self.assertAlmostEqual(p.total_gallons, 220)
+            self.assertAlmostEqual(p.purchases[0].fuel_on_arrival_gallons, 50)
+
     def test_matches_exhaustive_search_on_random_routes(self):
         rng = random.Random(7)
         checked = 0

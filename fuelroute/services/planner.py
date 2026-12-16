@@ -105,6 +105,23 @@ def plan_trip(
     nearby = get_station_index().near_route(samples, sample_miles, opts.corridor_miles)
     truck_stops = [hos.Spot(s.mile, s) for s in nearby if s.offset_miles <= REST_STOP_MAX_OFFSET_MILES]
 
+    # The truck normally leaves with the reserve. The price list is thin in some
+    # states (8 stations in all of California), so when no listed station lies
+    # within the reserve, assume it leaves with enough to reach the first one and
+    # still have the reserve left, up to a full tank. Plans elsewhere are unchanged.
+    start_fuel = opts.reserve_miles
+    first_mile = min((s.mile for s in nearby), default=None)
+    if first_mile is None or first_mile > opts.reserve_miles:
+        need = route.distance_miles if first_mile is None else first_mile
+        start_fuel = min(opts.max_range_miles, need + opts.reserve_miles)
+    notes = []
+    if start_fuel > opts.reserve_miles:
+        notes.append(
+            f"No station in the price list within {opts.reserve_miles:.0f} miles of the start, so the plan "
+            f"assumes the truck leaves with fuel for {start_fuel:.0f} miles ({start_fuel / opts.mpg:.0f} gal) "
+            f"instead of {opts.reserve_miles:.0f}. That fuel is not in the trip cost."
+        )
+
     def fuel_plan(free_at: frozenset = frozenset()):
         return plan_fuel_stops_with_stop_cost(
             [Candidate(mile=s.mile, price=s.station.price, ref=s,
@@ -114,6 +131,7 @@ def plan_trip(
             mpg=opts.mpg,
             reserve_miles=opts.reserve_miles,
             stop_cost=opts.stop_cost,
+            start_fuel_miles=start_fuel,
         )
 
     def rests_for(p):
@@ -210,12 +228,14 @@ def plan_trip(
             "mpg": opts.mpg,
             "max_range_miles": opts.max_range_miles,
             "reserve_miles": opts.reserve_miles,
+            "start_fuel_miles": round(start_fuel, 1),
             "stop_cost_usd": opts.stop_cost,
             "stations_considered": len(nearby),
             "corridor_average_price_per_gallon": round(corridor_avg, 3) if corridor_avg else None,
             "savings_vs_corridor_average": savings,
             "estimated_co2_kg": round(total_gallons * CO2_KG_PER_GALLON_DIESEL, 1),
         },
+        "notes": notes,
         "rest_stops": rest_stops,
         "hours_of_service": {
             **hours_of_service(route.duration_hours),

@@ -118,7 +118,8 @@ Other endpoints: `GET /api/route/map` (HTML map), `GET /api/health`.
    and its distance off the route. Only stations within `corridor_miles` count.
 4. **Cheapest stops.** This is the "gas station problem" on a line:
    * The truck leaves with `reserve_miles` of fuel and must arrive with the
-     same, so the fuel bought equals the fuel burned on the trip.
+     same, so the fuel bought equals the fuel burned on the trip (see the
+     assumptions below for starts with no listed station nearby).
    * `plan_fuel_stops` is the classic greedy rule: if a cheaper station is
      within a tank's reach, buy just enough to get there; otherwise fill up and
      go to the cheapest station in reach. It is optimal for fuel cost and is
@@ -168,9 +169,12 @@ Other endpoints: `GET /api/route/map` (HTML map), `GET /api/health`.
   10-mile corridor absorbs that imprecision. Canadian rows are skipped because
   routes are US-only. Some truck stops appear more than once; the cheapest
   price is kept.
-* The first and last 50 miles are covered by the reserve. If no station is
-  within the reserve distance of the start, the API says so instead of
-  guessing.
+* The first and last 50 miles are covered by the reserve. The price list is
+  thin in places (8 stations in all of California, none within 100 miles of
+  Los Angeles), so when no listed station is within the reserve distance of
+  the start, the truck is assumed to leave with enough fuel to reach the first
+  one and keep the reserve, up to a full tank. The response says so in
+  `notes` and `summary.start_fuel_miles`; that fuel is not in the trip cost.
 * The OSRM demo server is shared and rate-limited. For production, point
   `FR_OSRM_BASE_URL` at a self-hosted OSRM or another provider; only
   `services/routing.py` changes.
