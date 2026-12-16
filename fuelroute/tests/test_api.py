@@ -405,3 +405,29 @@ class HungarianTests(SimpleTestCase):
             best = min(sum(m[i][p[i]] for i in range(n)) for p in itertools.permutations(range(n)))
             self.assertEqual(sorted(cols), list(range(n)))
             self.assertEqual(sum(m[i][cols[i]] for i in range(n)), best)
+
+
+class SimplifyTests(SimpleTestCase):
+    def test_thinned_line_keeps_the_road_shape(self):
+        import math
+        import random
+        from fuelroute.services.planner import _thin
+        rng, pts, lat, lng, h = random.Random(1), [], 33.0, -90.0, 0.3
+        for _ in range(20000):  # a winding road, densely drawn
+            h += rng.uniform(-0.08, 0.08)
+            lat, lng = lat + 0.0004 * math.cos(h), lng + 0.0005 * math.sin(h)
+            pts.append((lat, lng))
+        out = _thin(pts, 4000)
+        self.assertLessEqual(len(out), 4000)
+        self.assertEqual((out[0], out[-1]), (pts[0], pts[-1]))
+        # Every original vertex stays within ~100 m of the thinned line.
+        kept = set(out)
+        idx = [i for i, p in enumerate(pts) if p in kept]
+        worst = 0.0
+        for a, b in zip(idx, idx[1:]):
+            (y1, x1), (y2, x2) = pts[a], pts[b]
+            for y, x in pts[a + 1:b]:
+                dx, dy = x2 - x1, y2 - y1
+                t = max(0.0, min(1.0, ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy)))
+                worst = max(worst, math.hypot(x - x1 - t * dx, y - y1 - t * dy))
+        self.assertLess(worst, 0.001)

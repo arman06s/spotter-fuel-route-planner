@@ -516,6 +516,12 @@ def _plan_fuel(runs: list[dict], work: list[tuple[Truck, list[Load]]], board: Bo
                                                                   route["distance_miles"]), legs):
                 leg["path"] = piece
                 leg["road_miles"] = round(mi, 1)
+            # Put each stop where the road route actually reaches it, so the
+            # markers sit on the line at street zoom (OSRM snaps to the road).
+            if len(run["stops"]) == len(run["legs"]) + 1:
+                run["stops"][0]["point"] = run["legs"][0]["path"][0]
+                for stop, leg in zip(run["stops"][1:], run["legs"]):
+                    stop["point"] = leg["path"][-1]
         s = res["summary"]
         run["fuel"] = {
             "route_miles": route["distance_miles"],

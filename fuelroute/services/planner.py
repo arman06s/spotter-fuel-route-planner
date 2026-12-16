@@ -15,7 +15,7 @@ from .optimizer import Candidate, InfeasibleRoute, plan_fuel_stops_with_stop_cos
 from .routing import Route, get_routing_client
 from .stations import StationOnRoute, get_station_index
 
-MAX_GEOMETRY_POINTS = 1500
+MAX_GEOMETRY_POINTS = 4000
 MAX_CORRIDOR_STATIONS = 800
 # EPA: burning one gallon of diesel emits about 10.18 kg of CO2.
 CO2_KG_PER_GALLON_DIESEL = 10.18
@@ -63,11 +63,49 @@ def get_route(start: Place, finish: Place, external_calls: list[str],
     return route, False
 
 
+def _simplify(points: list[LatLng], tolerance: float) -> list[LatLng]:
+    """Douglas-Peucker: drop vertices that lie within `tolerance` degrees of the
+    line through their neighbours. Keeps bends, drops points on straights."""
+    n = len(points)
+    if n < 3:
+        return list(points)
+    keep = [False] * n
+    keep[0] = keep[-1] = True
+    stack = [(0, n - 1)]
+    tol2 = tolerance * tolerance
+    while stack:
+        a, b = stack.pop()
+        (y1, x1), (y2, x2) = points[a], points[b]
+        dx, dy = x2 - x1, y2 - y1
+        seg2 = dx * dx + dy * dy
+        worst, worst_d = -1, tol2
+        for i in range(a + 1, b):
+            y, x = points[i]
+            if seg2:
+                t = max(0.0, min(1.0, ((x - x1) * dx + (y - y1) * dy) / seg2))
+                ex, ey = x - (x1 + t * dx), y - (y1 + t * dy)
+            else:
+                ex, ey = x - x1, y - y1
+            d = ex * ex + ey * ey
+            if d > worst_d:
+                worst, worst_d = i, d
+        if worst >= 0:
+            keep[worst] = True
+            stack += [(a, worst), (worst, b)]
+    return [p for p, k in zip(points, keep) if k]
+
+
 def _thin(points: list[LatLng], limit: int) -> list[LatLng]:
+    """Fewest vertices that still follow the road at street zoom. Starts at
+    about 5 m of tolerance and loosens only if the line is still over `limit`."""
     if len(points) <= limit:
         return points
-    step = (len(points) - 1) / (limit - 1)
-    return [points[round(i * step)] for i in range(limit)]
+    tolerance = 0.00005
+    out = _simplify(points, tolerance)
+    while len(out) > limit:
+        tolerance *= 2
+        out = _simplify(points, tolerance)
+    return out
 
 
 def hours_of_service(driving_hours: float) -> dict:
