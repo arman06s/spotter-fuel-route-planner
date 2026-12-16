@@ -99,6 +99,8 @@ def _city_table() -> dict[tuple[str, str], City]:
         if z.get("zip_code_type") == "MILITARY" or not z.get("lat"):
             continue
         pt = (float(z["lat"]), float(z["long"]))
+        if abs(pt[0]) < 1 and abs(pt[1]) < 1:
+            continue  # a few ZIPs carry 0,0 for "unknown"; they pulled Indianapolis to Ohio
         for i, city in enumerate([z["city"], *z.get("acceptable_cities", [])]):
             key = (normalize_city(city), z["state"])
             pts[key].append(pt)
@@ -138,7 +140,7 @@ def _zip_rows() -> list[tuple[str, str, str, float, float]]:
     return [
         (z["zip_code"], z["city"].title(), z["state"], float(z["lat"]), float(z["long"]))
         for z in zipcodes.list_all()
-        if z.get("lat") and z.get("zip_code_type") != "MILITARY"
+        if z.get("lat") and z.get("zip_code_type") != "MILITARY" and not (abs(float(z["lat"])) < 1 and abs(float(z["long"])) < 1)
     ]
 
 

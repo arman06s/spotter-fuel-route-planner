@@ -251,7 +251,7 @@ class DispatchTests(SimpleTestCase):
     BOARD = {
         "trucks": [{"id": "T1", "at": "Nashville, TN"}, {"id": "T2", "at": "Memphis, TN"},
                    {"id": "T3", "at": "Dallas, TX", "home": "Atlanta, GA"}],
-        "loads": [{"id": "L1", "pickup": "Huntingdon, TN", "dropoff": "Little Rock, AR"},
+        "loads": [{"id": "L1", "pickup": "Camden, TN", "dropoff": "Little Rock, AR"},
                   {"id": "L2", "pickup": "Knoxville, TN", "dropoff": "Louisville, KY"},
                   {"id": "L3", "pickup": "Fort Worth, TX", "dropoff": "Birmingham, AL"}],
     }
@@ -261,7 +261,7 @@ class DispatchTests(SimpleTestCase):
         self.assertEqual(resp.status_code, 200, resp.content)
         body = resp.json()
         got = {a["load"]: a["truck"] for a in body["assignments"]}
-        # Nearest-first sends T1 to Huntingdon and then T2 all the way to Knoxville.
+        # Nearest-first sends T1 to Camden and then T2 all the way to Knoxville.
         self.assertEqual(got, {"L1": "T2", "L2": "T1", "L3": "T3"})
         c = body["comparison"]
         self.assertLess(c["optimized"]["empty_miles"], c["nearest_truck"]["empty_miles"])
