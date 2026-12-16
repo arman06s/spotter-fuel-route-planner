@@ -6,6 +6,11 @@ the cheapest set of fuel stops along it, and the total fuel cost.
 Vehicle assumptions from the brief: 500-mile range, 10 miles per gallon. Fuel
 prices come from the provided `fuel-prices-for-be-assessment.csv`.
 
+**Live:** https://fuel-route-planner-xn55.onrender.com/ (map) and
+[`/api/route?start=Chicago, IL&finish=Denver, CO`](https://fuel-route-planner-xn55.onrender.com/api/route?start=Chicago,%20IL&finish=Denver,%20CO) (API).
+It runs on Render's free plan, which sleeps after 15 minutes without traffic,
+so the first request after a pause can take about a minute.
+
 ## Quick start
 
 ```bash
@@ -139,8 +144,22 @@ Other endpoints: `GET /api/route/map` (HTML map), `GET /api/health`.
    modelled.
 6. **Response** with the route, stops, totals and a GeoJSON map.
 
-Typical time per request after start-up is well under 100 ms of our own work
-plus the one routing call. Loading the index takes about a second, once.
+## Performance
+
+* **One routing call per new trip.** Geocoding and the station search run
+  locally; the only network call is OSRM. Routes are cached for 24 hours in a
+  file cache that every gunicorn worker shares, so a repeat trip makes zero
+  external calls whichever worker answers. `meta` in each response shows the
+  call count, whether the route came from cache, and `elapsed_ms`.
+* **About 25 ms of our own work** for a cached Chicago to Denver request
+  (measured locally). The stop-cost optimizer runs on NumPy arrays; the first
+  pure-Python version took about 190 ms for the same request and gave
+  identical plans. On Render's free plan the CPU is shared, so expect more.
+* **Station search** is a 0.25-degree grid index over about 6,600 stations,
+  6 to 17 ms per route. The station index loads once per process at start-up.
+* **Next steps at scale:** self-hosted OSRM or Valhalla instead of the public
+  demo server (limited to 1 request per second), Redis so several machines
+  share the cache, and live prices in PostGIS.
 
 ## Assumptions and limits
 

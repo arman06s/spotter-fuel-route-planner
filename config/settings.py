@@ -41,11 +41,16 @@ TEMPLATES = [
 
 DATABASES: dict = {}
 
+# A file cache on local disk is shared by every gunicorn worker on the machine,
+# so a repeat request finds the route whichever worker answers it. (An
+# in-memory cache is per process: with two workers, the second worker's first
+# request would call the routing API again.) Across machines, use Redis.
 CACHES = {
     "default": {
-        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
-        "LOCATION": "fuel-route",
+        "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+        "LOCATION": os.environ.get("FUEL_ROUTE_CACHE_DIR", "/tmp/fuel-route-cache"),
         "TIMEOUT": 60 * 60 * 24,
+        "OPTIONS": {"MAX_ENTRIES": 5000},
     }
 }
 
