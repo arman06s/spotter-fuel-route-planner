@@ -67,6 +67,11 @@
     .keys i { display: inline-block; width: 16px; height: 0; border-top: 2px solid; vertical-align: middle; margin-right: 4px; }
     .keys .k1 { border-color: var(--route); } .keys .k2 { border-color: var(--muted); border-top-style: dashed; }
     .keys .k3 { border-color: var(--muted); border-top-style: dotted; }
+    .keys b { display: inline-block; vertical-align: middle; margin-right: 4px; }
+    .keys .kf { padding: 0 4px; border-radius: var(--r-pill); font: 600 10px var(--mono); color: var(--surface); background: var(--fuel); }
+    .keys .kp { width: 9px; height: 9px; border-radius: 50%; background: var(--route); }
+    .keys .kd { width: 9px; height: 9px; border-radius: 2px; background: var(--finish); }
+    .keys .kh { width: 8px; height: 8px; border-radius: 50%; background: var(--surface); border: 2px solid var(--muted); }
     .limits { display: flex; flex-direction: column; gap: var(--s2); }
     .runs { list-style: none; margin: var(--s2) 0 0; padding: 0; display: flex; flex-direction: column; }
     .runs > li { padding: var(--s2) 0; border-top: 1px solid var(--line); cursor: pointer; }
@@ -84,7 +89,8 @@
     .steps .mi { font: 500 12px var(--mono); color: var(--muted); }
     .fuelline { font-size: 12px; color: var(--muted); margin: 4px 0 0; }
     .fuelline b { color: var(--text); font-weight: 600; }
-    .fs .core { width: 10px; height: 10px; transform: rotate(45deg); background: var(--fuel); border: 2px solid var(--surface); box-shadow: var(--shadow); }
+    .fs .core { position: absolute; transform: translate(-50%, -50%); padding: 1px 6px 1px 5px; border-radius: var(--r-pill); font: 600 11px var(--mono); white-space: nowrap; color: var(--surface); background: var(--fuel); border: 1.5px solid var(--surface); box-shadow: var(--shadow); }
+    .fs .core::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 4px; vertical-align: 1px; transform: rotate(45deg); background: currentColor; }
     .meta { font-size: 12px; color: var(--muted); margin-top: var(--s3); }
   </style>
 </head>
@@ -246,9 +252,8 @@
         if (f.route_point && L.latLng(f.route_point).distanceTo(L.latLng(f.point)) > 150) {
           L.polyline([f.route_point, f.point], { color: c, weight: 2.5, opacity: .9, dashArray: "1 7", lineCap: "round", className: "detour" })
             .bindTooltip(`${esc(run.truck)} detour to fuel at ${esc(f.city)} ${esc(f.state)}${where}`, { sticky: true }).addTo(g);
-          L.circleMarker(f.route_point, { radius: 3, color: c, weight: 2, fillColor: "#fff", fillOpacity: 1 }).addTo(g);
         }
-        L.marker(f.point, { icon: icon("fs") })
+        L.marker(f.point, { icon: L.divIcon({ className: "fs", html: `<div class="core">$${f.price_per_gallon.toFixed(2)}</div>`, iconSize: null }), zIndexOffset: 200 })
           .bindTooltip(`${esc(run.truck)} fuel: ${esc(f.name)}, ${esc(f.city)} ${esc(f.state)}, ${n0.format(f.gallons)} gal at $${f.price_per_gallon.toFixed(3)}${where}`).addTo(g);
       });
       L.marker(run.stops[0].point, { icon: L.divIcon({ className: "tk", html: `<div class="core" style="background:${c}">${esc(run.truck)}</div>`, iconSize: [30, 18], iconAnchor: [15, 22] }), zIndexOffset: 500 }).addTo(g);
@@ -273,6 +278,28 @@
     });
     if (!movers.length) return;
     const longest = Math.max(...movers.map((v) => v.cum[v.cum.length - 1])) || 1, ms = 9000;
+    // Point a given distance along a mover's line (binary search on cum).
+    const at = (v, dist) => {
+      const { pts, cum } = v, end = cum.length - 1;
+      if (dist >= cum[end]) return pts[end];
+      let lo = 0, hi = end;
+      while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (cum[mid] <= dist) lo = mid; else hi = mid; }
+      const r = (dist - cum[lo]) / ((cum[hi] - cum[lo]) || 1);
+      return [pts[lo][0] + (pts[hi][0] - pts[lo][0]) * r, pts[lo][1] + (pts[hi][1] - pts[lo][1]) * r];
+    };
+    // Face the truck by where the road heads over the next stretch, not the
+    // next vertex, and only turn it round when that heading is clearly east or
+    // west and it has held its last facing for a moment. Winding roads used to
+    // flip it back and forth many times a second.
+    const ahead = longest * 0.03;
+    const face = (v, now, here, there) => {
+      const dx = (there[1] - here[1]) * Math.cos(here[0] * Math.PI / 180), dy = there[0] - here[0];
+      if (Math.abs(dx) < 0.5 * Math.hypot(dx, dy) || Math.abs(dx) < 1e-4) return;
+      const west = dx < 0;
+      if (west === v.west || now - (v.turned || 0) < 700) return;
+      v.west = west; v.turned = now;
+      v.m.getElement()?.classList.toggle("west", west);
+    };
     let t0 = null;
     const step = (now) => {
       if (t0 === null) t0 = now;  // first frame sets the clock, so k never starts below 0
@@ -283,7 +310,7 @@
         while (v.i < end - 1 && cum[v.i + 1] <= d) v.i++;
         const a = pts[v.i], b = pts[v.i + 1], seg = cum[v.i + 1] - cum[v.i], r = seg ? (d - cum[v.i]) / seg : 0;
         m.setLatLng([a[0] + (b[0] - a[0]) * r, a[1] + (b[1] - a[1]) * r]);
-        if (Math.abs(b[1] - a[1]) > 1e-4) m.getElement()?.classList.toggle("west", b[1] < a[1]);
+        face(v, now, [a[0] + (b[0] - a[0]) * r, a[1] + (b[1] - a[1]) * r], at(v, d + ahead));
       });
       if (k < 1) anim = requestAnimationFrame(step); else setTimeout(() => movers.forEach(({ m }) => m.remove()), 900);
     };
@@ -327,7 +354,7 @@
       </section>
       <section class="reveal" style="animation-delay:.05s">
         <div class="sec-title"><h2>Truck runs</h2></div>
-        <div class="keys"><span><i class="k1"></i>Loaded</span><span><i class="k2"></i>Empty</span><span><i class="k3"></i>Detour to fuel</span><span>◆ Fuel stop</span></div>
+        <div class="keys"><span><i class="k1"></i>Loaded</span><span><i class="k2"></i>Empty</span><span><i class="k3"></i>Detour to fuel</span><span><b class="kf">$</b>Fuel stop, price per gallon</span><span><b class="kp"></b>Pickup</span><span><b class="kd"></b>Drop-off</span><span><b class="kh"></b>Home</span></div>
         <ol class="runs">${d.runs.map((run, i) => `
           <li data-i="${i}"><div class="top"><span class="sw" style="background:${colour(i)}"></span><span class="who">${esc(run.truck)}</span>
             <span class="when">${plural(run.loads.length, "load")}, ${run.home ? `home by day ${run.back_by_day}` : `done by day ${run.back_by_day}`}</span><span class="util">${pct(run.utilization)} loaded</span></div>

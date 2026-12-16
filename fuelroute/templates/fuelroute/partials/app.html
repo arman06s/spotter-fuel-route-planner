@@ -624,7 +624,15 @@
       while (j < cum.length - 1 && cum[j] < target) j++;
       const a = ll[j - 1], b = ll[j], f = (target - cum[j - 1]) / ((cum[j] - cum[j - 1]) || 1);
       marker.setLatLng([a.lat + (b.lat - a.lat) * f, a.lng + (b.lng - a.lng) * f]);
-      if (Math.abs(b.lng - a.lng) > 1e-4) marker.getElement()?.classList.toggle("west", b.lng < a.lng);
+      // Face by the road's heading over the next stretch, with a short hold,
+      // so the truck doesn't flip at every bend.
+      let q = j; const goal = target + total * 0.03;
+      while (q < cum.length - 1 && cum[q] < goal) q++;
+      const here = marker.getLatLng(), there = ll[q];
+      const dx = (there.lng - here.lng) * Math.cos(here.lat * Math.PI / 180), dy = there.lat - here.lat;
+      if (Math.abs(dx) >= 0.5 * Math.hypot(dx, dy) && Math.abs(dx) > 1e-4 && (dx < 0) !== replay.west && t - (replay.turned || 0) >= 700) {
+        replay.west = dx < 0; replay.turned = t; marker.getElement()?.classList.toggle("west", replay.west);
+      }
       cursorAt(d, k * dist);
       d.fuel_stops.forEach((x, i) => hot(i, Math.abs(x.mile_marker - k * dist) < dist * 0.015));
       (d.rest_stops || []).forEach((r, j) => restHot(j, Math.abs(r.mile_marker - k * dist) < dist * 0.015));
