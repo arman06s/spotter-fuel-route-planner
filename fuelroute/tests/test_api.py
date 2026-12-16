@@ -353,6 +353,24 @@ class DispatchTests(SimpleTestCase):
         self.assertGreaterEqual(len(run["fuel"]["stops"]), 1)
         self.assertTrue(all("road_miles" in lg and len(lg["path"]) > 2 for lg in run["legs"] if lg["miles"] > 1))
         self.assertGreater(body["summary"]["fuel_bought_cost"], 0)
+        # Each fuel stop says where the truck leaves the road route for it,
+        # so the map can draw the detour to an off-route station.
+        geom = [p for lg in run["legs"] for p in lg["path"]]
+        for f in run["fuel"]["stops"]:
+            self.assertIn(f["route_point"], geom)
+            self.assertIn("miles_off_route", f)
+
+    def test_exit_point_picks_the_pass_near_the_mile_marker(self):
+        from fuelroute.services.dispatch import _exit_point
+        # Out along a line and back again: the station sits by both passes.
+        out = [[-90 + i * 0.1, 40.0] for i in range(21)]
+        coords = out + out[::-1][1:]
+        total = 2 * 20 * 0.1 * 53.0
+        early = _exit_point(coords, total, mile=40.0, station=(40.05, -89.6))
+        late = _exit_point(coords, total, mile=total - 40.0, station=(40.05, -89.6))
+        self.assertEqual(early, [40.0, -89.6])
+        self.assertEqual(late, [40.0, -89.6])
+        self.assertIsNone(_exit_point(coords, total, mile=40.0, station=(45.0, -80.0), window=0.0))
 
     def test_plan_survives_a_routing_failure(self):
         self.router.fail = True

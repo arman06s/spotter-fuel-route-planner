@@ -66,6 +66,7 @@
     .keys { display: flex; gap: var(--s3); flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-top: var(--s2); }
     .keys i { display: inline-block; width: 16px; height: 0; border-top: 2px solid; vertical-align: middle; margin-right: 4px; }
     .keys .k1 { border-color: var(--route); } .keys .k2 { border-color: var(--muted); border-top-style: dashed; }
+    .keys .k3 { border-color: var(--muted); border-top-style: dotted; }
     .limits { display: flex; flex-direction: column; gap: var(--s2); }
     .runs { list-style: none; margin: var(--s2) 0 0; padding: 0; display: flex; flex-direction: column; }
     .runs > li { padding: var(--s2) 0; border-top: 1px solid var(--line); cursor: pointer; }
@@ -149,6 +150,7 @@
 (() => {
   const $ = (s, el = document) => el.querySelector(s);
   const n0 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
+  const n1 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
   const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
   const money2 = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2 });
   const pct = (v) => `${Math.round(v * 100)}%`;
@@ -236,8 +238,19 @@
         if (s.kind === "home") L.marker(s.point, { icon: icon("hm") }).bindTooltip(`${esc(run.truck)} home: ${esc(s.label)}`).addTo(g);
         bounds.push(s.point);
       });
-      (run.fuel?.stops || []).forEach((f) => L.marker(f.point, { icon: icon("fs") })
-        .bindTooltip(`${esc(run.truck)} fuel: ${esc(f.name)}, ${esc(f.city)} ${esc(f.state)}, ${n0.format(f.gallons)} gal at $${f.price_per_gallon.toFixed(3)}`).addTo(g));
+      (run.fuel?.stops || []).forEach((f) => {
+        const off = f.miles_off_route || 0;
+        const where = off >= 0.5 ? `, ${n1.format(off)} mi off the route` : "";
+        // A station can sit a few miles off the road route. Draw the detour
+        // as a dotted spur from where the truck leaves the route to the pump.
+        if (f.route_point && L.latLng(f.route_point).distanceTo(L.latLng(f.point)) > 150) {
+          L.polyline([f.route_point, f.point], { color: c, weight: 2.5, opacity: .9, dashArray: "1 7", lineCap: "round", className: "detour" })
+            .bindTooltip(`${esc(run.truck)} detour to fuel at ${esc(f.city)} ${esc(f.state)}${where}`, { sticky: true }).addTo(g);
+          L.circleMarker(f.route_point, { radius: 3, color: c, weight: 2, fillColor: "#fff", fillOpacity: 1 }).addTo(g);
+        }
+        L.marker(f.point, { icon: icon("fs") })
+          .bindTooltip(`${esc(run.truck)} fuel: ${esc(f.name)}, ${esc(f.city)} ${esc(f.state)}, ${n0.format(f.gallons)} gal at $${f.price_per_gallon.toFixed(3)}${where}`).addTo(g);
+      });
       L.marker(run.stops[0].point, { icon: L.divIcon({ className: "tk", html: `<div class="core" style="background:${c}">${esc(run.truck)}</div>`, iconSize: [30, 18], iconAnchor: [15, 22] }), zIndexOffset: 500 }).addTo(g);
       paths.push(whole);
     });
@@ -314,7 +327,7 @@
       </section>
       <section class="reveal" style="animation-delay:.05s">
         <div class="sec-title"><h2>Truck runs</h2></div>
-        <div class="keys"><span><i class="k1"></i>Loaded</span><span><i class="k2"></i>Empty</span><span>◆ Fuel stop</span></div>
+        <div class="keys"><span><i class="k1"></i>Loaded</span><span><i class="k2"></i>Empty</span><span><i class="k3"></i>Detour to fuel</span><span>◆ Fuel stop</span></div>
         <ol class="runs">${d.runs.map((run, i) => `
           <li data-i="${i}"><div class="top"><span class="sw" style="background:${colour(i)}"></span><span class="who">${esc(run.truck)}</span>
             <span class="when">${plural(run.loads.length, "load")}, ${run.home ? `home by day ${run.back_by_day}` : `done by day ${run.back_by_day}`}</span><span class="util">${pct(run.utilization)} loaded</span></div>

@@ -479,6 +479,26 @@ def _split_geometry(coords: list[list[float]], leg_miles: list[float], total_mil
     return pieces
 
 
+def _exit_point(coords: list[list[float]], total_miles: float, mile: float, station: tuple[float, float],
+                window: float = 25.0) -> list[float] | None:
+    """Where the truck leaves the road route for an off-route fuel stop: the
+    route vertex nearest the station, looked for only near the stop's mile
+    marker so a run that passes the same town twice picks the right pass."""
+    if not coords:
+        return None
+    pts = [(lat, lng) for lng, lat in coords]
+    cum = cumulative_distances(pts)
+    scale = total_miles / cum[-1] if cum and cum[-1] > 0 else 1.0
+    best, best_d = None, float("inf")
+    for (lat, lng), c in zip(pts, cum):
+        if abs(c * scale - mile) > window:
+            continue
+        d = haversine_miles((lat, lng), station)
+        if d < best_d:
+            best, best_d = (lat, lng), d
+    return [round(best[0], 5), round(best[1], 5)] if best else None
+
+
 def _run_fuel_plan(truck: Truck, seq: list[Load], mpg: float) -> dict:
     from dataclasses import replace
     from .planner import PlanOptions, plan_trip
@@ -523,13 +543,18 @@ def _plan_fuel(runs: list[dict], work: list[tuple[Truck, list[Load]]], board: Bo
                 for stop, leg in zip(run["stops"][1:], run["legs"]):
                     stop["point"] = leg["path"][-1]
         s = res["summary"]
+        coords = route.get("geometry", {}).get("coordinates") or []
         run["fuel"] = {
             "route_miles": route["distance_miles"],
             "fuel_cost": s["total_fuel_cost"],
             "gallons_bought": s["total_gallons"],
             "stops": [{"name": f["name"], "city": f["city"], "state": f["state"],
                        "price_per_gallon": f["price_per_gallon"], "gallons": f["gallons"], "cost": f["cost"],
-                       "mile_marker": f["mile_marker"], "point": [f["lat"], f["lng"]]} for f in res["fuel_stops"]],
+                       "mile_marker": f["mile_marker"], "point": [f["lat"], f["lng"]],
+                       "miles_off_route": f.get("miles_off_route", 0.0),
+                       "route_point": _exit_point(coords, route["distance_miles"], f["mile_marker"],
+                                                  (f["lat"], f["lng"]))}
+                      for f in res["fuel_stops"]],
             "average_price_per_gallon": s["average_price_per_gallon"],
             "savings_vs_corridor_average": s["savings_vs_corridor_average"],
             "rest_stops": len(res["rest_stops"]),
